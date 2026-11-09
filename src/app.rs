@@ -11,7 +11,9 @@ use crate::nm::{
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
-use crate::state::mode::{Browse, ConfirmForget, Details, Filter, Help, HiddenWifi, Mode, Rename};
+use crate::state::mode::{
+    Browse, ConfirmForget, ConnectionEditor, Details, EditorKind, Filter, Help, Mode,
+};
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
 use crate::ui::toasts::{ToastLevel, Toasts};
@@ -381,8 +383,7 @@ impl App {
             Mode::ConfirmForget(confirm) => {
                 self.dispatch_confirm(confirm, action, now, &mut commands)
             }
-            Mode::HiddenWifi(hidden) => self.dispatch_hidden(hidden, action, now, &mut commands),
-            Mode::Rename(rename) => self.dispatch_rename(rename, action, now, &mut commands),
+            Mode::Editor(editor) => self.dispatch_editor(editor, action, now, &mut commands),
             Mode::Details(details) => match action {
                 Action::Escape => details.close(),
                 _ => Mode::Details(details),
@@ -523,13 +524,15 @@ impl App {
                 }
                 self.toast("Nothing selected", ToastLevel::Warning, now);
             }
-            Action::HiddenWifi => return Mode::HiddenWifi(HiddenWifi::new(browse)),
-            Action::Rename => {
+            Action::AddConnection => {
+                return Mode::Editor(ConnectionEditor::add_hidden_wifi(browse));
+            }
+            Action::EditConnection => {
                 if let Some((uuid, _, name)) = self.selected_autoconnect_target() {
-                    return Mode::Rename(Rename::new(uuid, name, browse));
+                    return Mode::Editor(ConnectionEditor::edit_saved(uuid, name, browse));
                 }
                 self.toast(
-                    "Rename is only available for saved profiles",
+                    "Editing is only available for saved profiles",
                     ToastLevel::Warning,
                     now,
                 );
@@ -689,130 +692,88 @@ impl App {
         }
     }
 
-    fn dispatch_hidden(
+    fn dispatch_editor(
         &mut self,
-        mut hidden: HiddenWifi,
+        mut editor: ConnectionEditor,
         action: Action,
         now: Instant,
         commands: &mut Vec<Command>,
     ) -> Mode {
         match action {
             Action::Escape => {
-                self.toast("Hidden network entry cancelled", ToastLevel::Info, now);
-                hidden.cancel()
+                let message = if editor.kind().is_add() {
+                    "Hidden network entry cancelled"
+                } else {
+                    "Profile edit cancelled"
+                };
+                self.toast(message, ToastLevel::Info, now);
+                editor.cancel()
             }
             Action::Enter => {
-                if hidden.ssid().trim().is_empty() {
-                    self.toast("SSID cannot be empty", ToastLevel::Warning, now);
-                    return Mode::HiddenWifi(hidden);
+                if editor.name().trim().is_empty() {
+                    self.toast(editor.kind().empty_message(), ToastLevel::Warning, now);
+                    return Mode::Editor(editor);
                 }
-                let (ssid, security, _browse) = hidden.into_parts();
-                let target = Target::Wifi {
-                    ssid,
-                    security,
-                    interface: self.default_wifi_interface(),
-                    hidden: true,
-                };
-                self.start_target(target, now, commands)
+                let (kind, name, security, browse) = editor.into_parts();
+                match kind {
+                    EditorKind::AddHiddenWifi => {
+                        let target = Target::Wifi {
+                            ssid: name,
+                            security,
+                            interface: self.default_wifi_interface(),
+                            hidden: true,
+                        };
+                        self.start_target(target, now, commands)
+                    }
+                    EditorKind::EditSaved { uuid } => {
+                        commands.push(Command::Rename {
+                            uuid,
+                            name: name.clone(),
+                        });
+                        self.toast(
+                            format!("Renaming profile to {name}…"),
+                            ToastLevel::Info,
+                            now,
+                        );
+                        Mode::Browse(browse)
+                    }
+                }
             }
             Action::CycleSecurity(delta) => {
-                hidden.cycle_security(delta);
-                Mode::HiddenWifi(hidden)
+                editor.cycle_security(delta);
+                Mode::Editor(editor)
             }
             Action::Char(character) => {
-                hidden
+                editor
                     .input_mut()
                     .handle(InputRequest::InsertChar(character));
-                Mode::HiddenWifi(hidden)
+                Mode::Editor(editor)
             }
             Action::Backspace => {
-                hidden.input_mut().handle(InputRequest::DeletePrevChar);
-                Mode::HiddenWifi(hidden)
+                editor.input_mut().handle(InputRequest::DeletePrevChar);
+                Mode::Editor(editor)
             }
             Action::Delete => {
-                hidden.input_mut().handle(InputRequest::DeleteNextChar);
-                Mode::HiddenWifi(hidden)
+                editor.input_mut().handle(InputRequest::DeleteNextChar);
+                Mode::Editor(editor)
             }
             Action::Left => {
-                hidden.input_mut().handle(InputRequest::GoToPrevChar);
-                Mode::HiddenWifi(hidden)
+                editor.input_mut().handle(InputRequest::GoToPrevChar);
+                Mode::Editor(editor)
             }
             Action::Right => {
-                hidden.input_mut().handle(InputRequest::GoToNextChar);
-                Mode::HiddenWifi(hidden)
+                editor.input_mut().handle(InputRequest::GoToNextChar);
+                Mode::Editor(editor)
             }
             Action::Home => {
-                hidden.input_mut().handle(InputRequest::GoToStart);
-                Mode::HiddenWifi(hidden)
+                editor.input_mut().handle(InputRequest::GoToStart);
+                Mode::Editor(editor)
             }
             Action::End => {
-                hidden.input_mut().handle(InputRequest::GoToEnd);
-                Mode::HiddenWifi(hidden)
+                editor.input_mut().handle(InputRequest::GoToEnd);
+                Mode::Editor(editor)
             }
-            _ => Mode::HiddenWifi(hidden),
-        }
-    }
-
-    fn dispatch_rename(
-        &mut self,
-        mut rename: Rename,
-        action: Action,
-        now: Instant,
-        commands: &mut Vec<Command>,
-    ) -> Mode {
-        match action {
-            Action::Escape => {
-                self.toast("Rename cancelled", ToastLevel::Info, now);
-                rename.cancel()
-            }
-            Action::Enter => {
-                if rename.name().trim().is_empty() {
-                    self.toast("Connection name cannot be empty", ToastLevel::Warning, now);
-                    return Mode::Rename(rename);
-                }
-                let (uuid, name, browse) = rename.into_parts();
-                commands.push(Command::Rename {
-                    uuid,
-                    name: name.clone(),
-                });
-                self.toast(
-                    format!("Renaming profile to {name}…"),
-                    ToastLevel::Info,
-                    now,
-                );
-                Mode::Browse(browse)
-            }
-            Action::Char(character) => {
-                rename
-                    .input_mut()
-                    .handle(InputRequest::InsertChar(character));
-                Mode::Rename(rename)
-            }
-            Action::Backspace => {
-                rename.input_mut().handle(InputRequest::DeletePrevChar);
-                Mode::Rename(rename)
-            }
-            Action::Delete => {
-                rename.input_mut().handle(InputRequest::DeleteNextChar);
-                Mode::Rename(rename)
-            }
-            Action::Left => {
-                rename.input_mut().handle(InputRequest::GoToPrevChar);
-                Mode::Rename(rename)
-            }
-            Action::Right => {
-                rename.input_mut().handle(InputRequest::GoToNextChar);
-                Mode::Rename(rename)
-            }
-            Action::Home => {
-                rename.input_mut().handle(InputRequest::GoToStart);
-                Mode::Rename(rename)
-            }
-            Action::End => {
-                rename.input_mut().handle(InputRequest::GoToEnd);
-                Mode::Rename(rename)
-            }
-            _ => Mode::Rename(rename),
+            _ => Mode::Editor(editor),
         }
     }
 

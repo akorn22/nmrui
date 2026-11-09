@@ -145,26 +145,93 @@ impl ConfirmForget {
     }
 }
 
-/// Overlay for joining a Wi-Fi network that does not broadcast its SSID.
+/// What a [`ConnectionEditor`] is editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorKind {
+    /// Add a new Wi-Fi profile for a network that does not broadcast its SSID.
+    AddHiddenWifi,
+    /// Edit the `connection.id` of an existing saved profile.
+    EditSaved { uuid: Uuid },
+}
+
+impl EditorKind {
+    /// Whether this editor creates a new profile.
+    #[must_use]
+    pub fn is_add(self) -> bool {
+        matches!(self, Self::AddHiddenWifi)
+    }
+
+    /// Statusline mode chip.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        if self.is_add() { "ADD" } else { "EDIT" }
+    }
+
+    /// Label for the editable text field.
+    #[must_use]
+    pub fn field_label(self) -> &'static str {
+        if self.is_add() {
+            "Network name (SSID)"
+        } else {
+            "Connection name"
+        }
+    }
+
+    /// Validation message for an empty text field.
+    #[must_use]
+    pub fn empty_message(self) -> &'static str {
+        if self.is_add() {
+            "SSID cannot be empty"
+        } else {
+            "Connection name cannot be empty"
+        }
+    }
+}
+
+/// Shared add/edit overlay for connection profiles.
+///
+/// The add variant edits an SSID and security choice, then starts a hidden
+/// Wi-Fi activation. The edit variant edits an existing profile's
+/// `connection.id`. Both share input handling, validation, and return-to-list
+/// behaviour, so future editable fields only need a new [`EditorKind`].
 #[derive(Debug)]
-pub struct HiddenWifi {
+pub struct ConnectionEditor {
+    kind: EditorKind,
     input: Input,
     security: SecurityKind,
     return_to: Browse,
 }
 
-impl HiddenWifi {
+impl ConnectionEditor {
+    /// Editor for joining a network that does not broadcast its SSID.
     #[must_use]
-    pub fn new(return_to: Browse) -> Self {
+    pub fn add_hidden_wifi(return_to: Browse) -> Self {
         Self {
+            kind: EditorKind::AddHiddenWifi,
             input: Input::default(),
             security: SecurityKind::Open,
             return_to,
         }
     }
 
+    /// Editor for renaming an existing saved profile.
     #[must_use]
-    pub fn ssid(&self) -> &str {
+    pub fn edit_saved(uuid: Uuid, name: impl Into<String>, return_to: Browse) -> Self {
+        Self {
+            kind: EditorKind::EditSaved { uuid },
+            input: Input::new(name.into()),
+            security: SecurityKind::Open,
+            return_to,
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> EditorKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
         self.input.value()
     }
 
@@ -178,58 +245,13 @@ impl HiddenWifi {
         self.security
     }
 
+    /// Security cycling only applies to the add form.
     pub fn cycle_security(&mut self, delta: i32) {
-        self.security = self.security.cycle(delta);
-    }
-
-    pub fn input_mut(&mut self) -> &mut Input {
-        &mut self.input
-    }
-
-    #[must_use]
-    pub fn cancel(self) -> Mode {
-        Mode::Browse(self.return_to)
-    }
-
-    /// Consume the overlay into its SSID, security choice, and browse state.
-    #[must_use]
-    pub fn into_parts(self) -> (String, SecurityKind, Browse) {
-        (
-            self.input.value().trim().to_owned(),
-            self.security,
-            self.return_to,
-        )
-    }
-}
-
-/// Overlay for renaming a saved profile's `connection.id`.
-#[derive(Debug)]
-pub struct Rename {
-    uuid: Uuid,
-    input: Input,
-    return_to: Browse,
-}
-
-impl Rename {
-    #[must_use]
-    pub fn new(uuid: Uuid, name: impl Into<String>, return_to: Browse) -> Self {
-        Self {
-            uuid,
-            input: Input::new(name.into()),
-            return_to,
+        if self.kind.is_add() {
+            self.security = self.security.cycle(delta);
         }
     }
 
-    #[must_use]
-    pub fn name(&self) -> &str {
-        self.input.value()
-    }
-
-    #[must_use]
-    pub fn cursor(&self) -> usize {
-        self.input.cursor()
-    }
-
     pub fn input_mut(&mut self) -> &mut Input {
         &mut self.input
     }
@@ -239,12 +261,13 @@ impl Rename {
         Mode::Browse(self.return_to)
     }
 
-    /// Consume the overlay into its target UUID, new name, and browse state.
+    /// Consume the editor into its intent, trimmed text, and browse state.
     #[must_use]
-    pub fn into_parts(self) -> (Uuid, String, Browse) {
+    pub fn into_parts(self) -> (EditorKind, String, SecurityKind, Browse) {
         (
-            self.uuid,
+            self.kind,
             self.input.value().trim().to_owned(),
+            self.security,
             self.return_to,
         )
     }
@@ -309,8 +332,7 @@ pub enum Mode {
     Filter(Filter),
     Connect(ConnectFlow),
     ConfirmForget(ConfirmForget),
-    HiddenWifi(HiddenWifi),
-    Rename(Rename),
+    Editor(ConnectionEditor),
     Details(Details),
     Help(Help),
 }
@@ -326,8 +348,7 @@ impl Mode {
             Self::Connect(ConnectFlow::InFlight(_)) => "CONNECT",
             Self::Connect(ConnectFlow::Failed(_)) => "FAILED",
             Self::ConfirmForget(_) => "CONFIRM",
-            Self::HiddenWifi(_) => "HIDDEN",
-            Self::Rename(_) => "RENAME",
+            Self::Editor(editor) => editor.kind().label(),
             Self::Details(_) => "DETAILS",
             Self::Help(_) => "HELP",
         }
@@ -338,10 +359,7 @@ impl Mode {
     pub fn is_text_input(&self) -> bool {
         matches!(
             self,
-            Self::Filter(_)
-                | Self::Connect(ConnectFlow::NeedPassword(_))
-                | Self::HiddenWifi(_)
-                | Self::Rename(_)
+            Self::Filter(_) | Self::Connect(ConnectFlow::NeedPassword(_)) | Self::Editor(_)
         )
     }
 
@@ -353,8 +371,7 @@ impl Mode {
             Self::Filter(_) => None,
             Self::Connect(_) => None,
             Self::ConfirmForget(confirm) => confirm.return_to.filter(),
-            Self::HiddenWifi(hidden) => hidden.return_to.filter(),
-            Self::Rename(rename) => rename.return_to.filter(),
+            Self::Editor(editor) => editor.return_to.filter(),
             Self::Details(details) => details.return_to.filter(),
             Self::Help(help) => help.return_to.filter(),
         }

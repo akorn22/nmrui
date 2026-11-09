@@ -16,8 +16,8 @@ expression: "render(&app, WIDTH, HEIGHT, false)"
 │           │ d                 disconnect                                             │           │
 │           │ x                 forget saved profile                                   │           │
 │           │ a                 toggle autoconnect                                     │           │
-│           │ R                 rename saved profile                                   │           │
-│           │ H                 join hidden Wi-Fi                                      │           │
+│           │ R                 edit saved profile                                     │           │
+│           │ H                 add hidden Wi-Fi                                       │           │
 │           │ w                 toggle Wi-Fi radio                                     │           │
 │           │ r                 rescan (cooldown-aware)                                │           │
 │ ── Radios │ /                 filter current list                                    │           │

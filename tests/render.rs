@@ -81,12 +81,12 @@ fn password_modal() {
 #[test]
 fn hidden_wifi_modal() {
     let mut app = app();
-    dispatch(&mut app, Action::HiddenWifi);
+    dispatch(&mut app, Action::AddConnection);
     for character in "my-hidden".chars() {
         dispatch(&mut app, Action::Char(character));
     }
     let rendered = render(&app, WIDTH, HEIGHT, false);
-    assert!(rendered.contains("Hidden Wi-Fi"));
+    assert!(rendered.contains("New hidden Wi-Fi"));
     assert!(rendered.contains("my-hidden"));
     assert!(rendered.contains("Security: open"));
 }
@@ -95,9 +95,9 @@ fn hidden_wifi_modal() {
 fn rename_modal() {
     let mut app = app();
     select_saved(&mut app, "office");
-    dispatch(&mut app, Action::Rename);
+    dispatch(&mut app, Action::EditConnection);
     let rendered = render(&app, WIDTH, HEIGHT, false);
-    assert!(rendered.contains("Rename saved profile"));
+    assert!(rendered.contains("Edit saved profile"));
     assert!(rendered.contains("office"));
 }
 

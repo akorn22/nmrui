@@ -36,12 +36,17 @@ pub fn map_key(key: &KeyEvent, mode: &Mode) -> Option<Action> {
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => Some(Action::Escape),
             _ => None,
         },
-        Mode::HiddenWifi(_) => match key.code {
-            KeyCode::Tab => Some(Action::CycleSecurity(1)),
-            KeyCode::BackTab => Some(Action::CycleSecurity(-1)),
-            _ => map_input(key),
-        },
-        Mode::Rename(_) => map_input(key),
+        Mode::Editor(editor) => {
+            if editor.kind().is_add() {
+                match key.code {
+                    KeyCode::Tab => Some(Action::CycleSecurity(1)),
+                    KeyCode::BackTab => Some(Action::CycleSecurity(-1)),
+                    _ => map_input(key),
+                }
+            } else {
+                map_input(key)
+            }
+        }
         Mode::Details(_) => match key.code {
             KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => Some(Action::Escape),
             _ => None,
@@ -71,8 +76,8 @@ fn map_browse(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('x') => Some(Action::Forget),
         KeyCode::Char('a') => Some(Action::ToggleAutoconnect),
         KeyCode::Char('w') => Some(Action::ToggleWifi),
-        KeyCode::Char('H') => Some(Action::HiddenWifi),
-        KeyCode::Char('R') => Some(Action::Rename),
+        KeyCode::Char('H') => Some(Action::AddConnection),
+        KeyCode::Char('R') => Some(Action::EditConnection),
         KeyCode::Char('r') => Some(Action::Rescan),
         KeyCode::Char('/') => Some(Action::Filter),
         KeyCode::Char('e') => Some(Action::Details),

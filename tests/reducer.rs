@@ -463,9 +463,9 @@ fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
     use nmru::nm::SecurityKind;
 
     let mut app = app();
-    let dispatch = app.dispatch(Action::HiddenWifi, now());
+    let dispatch = app.dispatch(Action::AddConnection, now());
     assert!(dispatch.commands.is_empty());
-    assert!(matches!(app.mode(), Mode::HiddenWifi(_)));
+    assert!(matches!(app.mode(), Mode::Editor(_)));
 
     for character in "secret-net".chars() {
         app.dispatch(Action::Char(character), now());
@@ -508,7 +508,7 @@ fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
 #[test]
 fn hidden_open_network_connects_without_a_password() {
     let mut app = app();
-    app.dispatch(Action::HiddenWifi, now());
+    app.dispatch(Action::AddConnection, now());
     for character in "hidden-open".chars() {
         app.dispatch(Action::Char(character), now());
     }
@@ -538,13 +538,13 @@ fn hidden_open_network_connects_without_a_password() {
 fn rename_saved_profile_prefills_and_emits_command() {
     let mut app = app();
     select_saved(&mut app, "office");
-    let dispatch = app.dispatch(Action::Rename, now());
+    let dispatch = app.dispatch(Action::EditConnection, now());
     assert!(dispatch.commands.is_empty());
 
-    let Mode::Rename(rename) = app.mode() else {
-        panic!("expected rename overlay");
+    let Mode::Editor(editor) = app.mode() else {
+        panic!("expected edit overlay");
     };
-    assert_eq!(rename.name(), "office");
+    assert_eq!(editor.name(), "office");
 
     for _ in 0.."office".len() {
         app.dispatch(Action::Backspace, now());

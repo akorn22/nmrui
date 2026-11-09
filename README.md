@@ -21,14 +21,15 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R rename   H hidden
+ ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R edit   H add hidden
 ```
 
 ## Features
 
 - Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE), hidden-network joins,
   disconnect, forget, and saved-profile activation
-- Saved-profile renaming (`connection.id`) and autoconnect toggle
+- A shared add/edit profile editor for hidden-network joins and saved-profile
+  renaming (`connection.id`), plus autoconnect toggle
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -86,8 +87,8 @@ nmru [--config PATH] [--ascii] [--theme NAME] [-v...] [--version]
 | `d` | Disconnect selected connection |
 | `x` | Forget selected saved profile |
 | `a` | Toggle autoconnect |
-| `R` | Rename the selected saved profile |
-| `H` | Join a hidden Wi-Fi network |
+| `R` | Edit the selected saved profile name |
+| `H` | Add a hidden Wi-Fi network |
 | `w` | Toggle the Wi-Fi radio |
 | `r` | Rescan Wi-Fi (cooldown-aware) |
 | `/` | Filter the current list |
@@ -96,9 +97,11 @@ nmru [--config PATH] [--ascii] [--theme NAME] [-v...] [--version]
 | `q` | Quit |
 | `Esc` | Close modal, clear filter, or cancel activation |
 
-In the hidden Wi-Fi overlay, `Tab` / `Shift-Tab` cycles between open, WPA2,
-WPA3, and WPA2/WPA3 mixed security. Rename works on the Saved tab (and on a
-saved profile selected in any list).
+`H` opens the add editor for a network that does not broadcast its SSID; `R`
+opens the same editor in saved-profile mode with the current name prefilled.
+In the add editor, `Tab` / `Shift-Tab` cycles between open, WPA2, WPA3, and
+WPA2/WPA3 mixed security. Edit works on the Saved tab and on a saved profile
+selected in any list.
 
 The UI is designed to remain usable at 80×24. Below 60×18 it shows a
 "terminal too small" panel instead of a broken layout.
