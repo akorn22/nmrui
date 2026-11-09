@@ -176,100 +176,208 @@ impl EditorKind {
             "Connection name"
         }
     }
+}
 
-    /// Validation message for an empty text field.
-    #[must_use]
-    pub fn empty_message(self) -> &'static str {
-        if self.is_add() {
-            "SSID cannot be empty"
-        } else {
-            "Connection name cannot be empty"
-        }
-    }
+/// Add form for a hidden Wi-Fi network.
+#[derive(Debug)]
+pub struct AddHiddenEditor {
+    input: Input,
+    security: SecurityKind,
+    existing: Option<Uuid>,
+    return_to: Browse,
+}
+
+/// Rename form for a saved profile's `connection.id`.
+#[derive(Debug)]
+pub struct RenameEditor {
+    uuid: Uuid,
+    input: Input,
+    return_to: Browse,
 }
 
 /// Shared add/edit overlay for connection profiles.
 ///
-/// The add variant edits an SSID and security choice, then starts a hidden
-/// Wi-Fi activation. The edit variant edits an existing profile's
-/// `connection.id`. Both share input handling, validation, and return-to-list
-/// behaviour, so future editable fields only need a new [`EditorKind`].
+/// The variants only carry fields that are meaningful for them: security and
+/// the matched saved profile exist only in the add form, so the rename form
+/// cannot accidentally hold or cycle a dummy security value.
 #[derive(Debug)]
-pub struct ConnectionEditor {
-    kind: EditorKind,
-    input: Input,
-    security: SecurityKind,
-    return_to: Browse,
+pub enum ConnectionEditor {
+    AddHidden(AddHiddenEditor),
+    Rename(RenameEditor),
+}
+
+/// Validated editor contents, with mode-specific ownership.
+#[derive(Debug)]
+pub enum EditorSubmission {
+    AddHidden {
+        ssid: String,
+        security: SecurityKind,
+        existing: Option<Uuid>,
+        return_to: Browse,
+    },
+    Rename {
+        uuid: Uuid,
+        name: String,
+        return_to: Browse,
+    },
 }
 
 impl ConnectionEditor {
     /// Editor for joining a network that does not broadcast its SSID.
     #[must_use]
     pub fn add_hidden_wifi(return_to: Browse) -> Self {
-        Self {
-            kind: EditorKind::AddHiddenWifi,
+        Self::AddHidden(AddHiddenEditor {
             input: Input::default(),
             security: SecurityKind::Open,
+            existing: None,
             return_to,
-        }
+        })
     }
 
     /// Editor for renaming an existing saved profile.
     #[must_use]
     pub fn edit_saved(uuid: Uuid, name: impl Into<String>, return_to: Browse) -> Self {
-        Self {
-            kind: EditorKind::EditSaved { uuid },
+        Self::Rename(RenameEditor {
+            uuid,
             input: Input::new(name.into()),
-            security: SecurityKind::Open,
             return_to,
-        }
+        })
     }
 
     #[must_use]
     pub fn kind(&self) -> EditorKind {
-        self.kind
+        match self {
+            Self::AddHidden(_) => EditorKind::AddHiddenWifi,
+            Self::Rename(rename) => EditorKind::EditSaved { uuid: rename.uuid },
+        }
+    }
+
+    #[must_use]
+    pub fn is_add(&self) -> bool {
+        matches!(self, Self::AddHidden(_))
     }
 
     #[must_use]
     pub fn name(&self) -> &str {
-        self.input.value()
+        match self {
+            Self::AddHidden(add) => add.input.value(),
+            Self::Rename(rename) => rename.input.value(),
+        }
     }
 
     #[must_use]
     pub fn cursor(&self) -> usize {
-        self.input.cursor()
+        match self {
+            Self::AddHidden(add) => add.input.cursor(),
+            Self::Rename(rename) => rename.input.cursor(),
+        }
     }
 
+    /// The add form's security choice; renames never expose one.
     #[must_use]
-    pub fn security(&self) -> SecurityKind {
-        self.security
+    pub fn security(&self) -> Option<SecurityKind> {
+        match self {
+            Self::AddHidden(add) => Some(add.security),
+            Self::Rename(_) => None,
+        }
     }
 
-    /// Security cycling only applies to the add form.
+    /// Existing saved Wi-Fi profile matched by the typed SSID.
+    #[must_use]
+    pub fn existing_profile(&self) -> Option<Uuid> {
+        match self {
+            Self::AddHidden(add) => add.existing,
+            Self::Rename(_) => None,
+        }
+    }
+
+    /// Update the matched saved profile after the SSID changes.
+    pub fn set_existing_profile(&mut self, profile: Option<Uuid>) {
+        if let Self::AddHidden(add) = self {
+            add.existing = profile;
+        }
+    }
+
+    /// Whether `Tab` should change the security choice.
+    #[must_use]
+    pub fn can_cycle_security(&self) -> bool {
+        matches!(self, Self::AddHidden(add) if add.existing.is_none())
+    }
+
     pub fn cycle_security(&mut self, delta: i32) {
-        if self.kind.is_add() {
-            self.security = self.security.cycle(delta);
+        if let Self::AddHidden(add) = self
+            && add.existing.is_none()
+        {
+            add.security = add.security.cycle(delta);
+        }
+    }
+
+    /// The filter inherited from the list the editor was opened over.
+    #[must_use]
+    pub fn filter(&self) -> Option<&str> {
+        match self {
+            Self::AddHidden(add) => add.return_to.filter(),
+            Self::Rename(rename) => rename.return_to.filter(),
         }
     }
 
     pub fn input_mut(&mut self) -> &mut Input {
-        &mut self.input
+        match self {
+            Self::AddHidden(add) => &mut add.input,
+            Self::Rename(rename) => &mut rename.input,
+        }
+    }
+
+    /// Validate before submitting. SSIDs are not trimmed: leading and
+    /// trailing spaces are legal SSID characters.
+    #[must_use]
+    pub fn validation_error(&self) -> Option<&'static str> {
+        match self {
+            Self::AddHidden(add) => {
+                let ssid = add.input.value();
+                if ssid.is_empty() {
+                    Some("SSID cannot be empty")
+                } else if ssid.len() > 32 {
+                    Some("SSID cannot be longer than 32 bytes")
+                } else {
+                    None
+                }
+            }
+            Self::Rename(rename) => {
+                if rename.input.value().trim().is_empty() {
+                    Some("Connection name cannot be empty")
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     #[must_use]
     pub fn cancel(self) -> Mode {
-        Mode::Browse(self.return_to)
+        Mode::Browse(match self {
+            Self::AddHidden(add) => add.return_to,
+            Self::Rename(rename) => rename.return_to,
+        })
     }
 
-    /// Consume the editor into its intent, trimmed text, and browse state.
+    /// Consume a validated editor into its submission.
     #[must_use]
-    pub fn into_parts(self) -> (EditorKind, String, SecurityKind, Browse) {
-        (
-            self.kind,
-            self.input.value().trim().to_owned(),
-            self.security,
-            self.return_to,
-        )
+    pub fn into_submission(self) -> EditorSubmission {
+        match self {
+            Self::AddHidden(add) => EditorSubmission::AddHidden {
+                // Preserve the SSID exactly as typed.
+                ssid: add.input.value().to_owned(),
+                security: add.security,
+                existing: add.existing,
+                return_to: add.return_to,
+            },
+            Self::Rename(rename) => EditorSubmission::Rename {
+                uuid: rename.uuid,
+                name: rename.input.value().trim().to_owned(),
+                return_to: rename.return_to,
+            },
+        }
     }
 }
 
@@ -371,7 +479,7 @@ impl Mode {
             Self::Filter(_) => None,
             Self::Connect(_) => None,
             Self::ConfirmForget(confirm) => confirm.return_to.filter(),
-            Self::Editor(editor) => editor.return_to.filter(),
+            Self::Editor(editor) => editor.filter(),
             Self::Details(details) => details.return_to.filter(),
             Self::Help(help) => help.return_to.filter(),
         }

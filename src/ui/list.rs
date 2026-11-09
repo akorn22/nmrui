@@ -141,126 +141,82 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
     }
 }
 
-fn draw_wifi(
-    frame: &mut Frame,
-    app: &App,
-    ui: &Ui,
-    inner: ratatui::layout::Rect,
-    selected: usize,
-) -> usize {
-    let theme = &ui.theme;
+fn draw_wifi(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let networks = app.visible_networks();
-    let list_active = app.nav().pane() == Pane::List;
-    let height = inner.height as usize;
-    let (start, end) = visible_range(height, selected, networks.len());
-    let width = inner.width as usize;
-
-    for (row, network) in networks[start..end].iter().enumerate() {
-        let index = start + row;
-        let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if list_active && index == selected {
-            paint_selection(frame, rect, theme);
-        }
-        let line = wifi_line(network, width, ui);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
-                theme.selection()
-            } else {
-                theme.bg()
-            })),
-            rect,
-        );
-    }
-    networks.len()
+    draw_rows(
+        frame,
+        ui,
+        inner,
+        selected,
+        app.nav().pane() == Pane::List,
+        &networks,
+        |network, width, ui| wifi_line(network, width, ui),
+    )
 }
 
-fn draw_ethernet(
-    frame: &mut Frame,
-    app: &App,
-    ui: &Ui,
-    inner: ratatui::layout::Rect,
-    selected: usize,
-) -> usize {
-    let theme = &ui.theme;
+fn draw_ethernet(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let devices = app.visible_ethernet();
-    let list_active = app.nav().pane() == Pane::List;
-    let height = inner.height as usize;
-    let (start, end) = visible_range(height, selected, devices.len());
-    let width = inner.width as usize;
-
-    for (row, device) in devices[start..end].iter().enumerate() {
-        let index = start + row;
-        let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if list_active && index == selected {
-            paint_selection(frame, rect, theme);
-        }
-        let line = ethernet_line(device, width, ui);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
-                theme.selection()
-            } else {
-                theme.bg()
-            })),
-            rect,
-        );
-    }
-    devices.len()
+    draw_rows(
+        frame,
+        ui,
+        inner,
+        selected,
+        app.nav().pane() == Pane::List,
+        &devices,
+        |device, width, ui| ethernet_line(device, width, ui),
+    )
 }
 
-fn draw_vpns(
-    frame: &mut Frame,
-    app: &App,
-    ui: &Ui,
-    inner: ratatui::layout::Rect,
-    selected: usize,
-) -> usize {
-    let theme = &ui.theme;
+fn draw_vpns(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let vpns = app.visible_vpns();
-    let list_active = app.nav().pane() == Pane::List;
-    let height = inner.height as usize;
-    let (start, end) = visible_range(height, selected, vpns.len());
-    let width = inner.width as usize;
-
-    for (row, vpn) in vpns[start..end].iter().enumerate() {
-        let index = start + row;
-        let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if list_active && index == selected {
-            paint_selection(frame, rect, theme);
-        }
-        let line = vpn_line(vpn, width, ui);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
-                theme.selection()
-            } else {
-                theme.bg()
-            })),
-            rect,
-        );
-    }
-    vpns.len()
+    draw_rows(
+        frame,
+        ui,
+        inner,
+        selected,
+        app.nav().pane() == Pane::List,
+        &vpns,
+        |vpn, width, ui| vpn_line(vpn, width, ui),
+    )
 }
 
-fn draw_saved(
+fn draw_saved(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
+    let saved = app.visible_saved();
+    draw_rows(
+        frame,
+        ui,
+        inner,
+        selected,
+        app.nav().pane() == Pane::List,
+        &saved,
+        |profile, width, ui| saved_line(profile, width, ui),
+    )
+}
+
+/// Render one-line rows with scrolling and selection highlighting.
+///
+/// `rows` is a slice of references; the closure receives the inner reference.
+fn draw_rows<'a, T>(
     frame: &mut Frame,
-    app: &App,
     ui: &Ui,
-    inner: ratatui::layout::Rect,
+    inner: Rect,
     selected: usize,
+    list_active: bool,
+    rows: &[T],
+    line: impl Fn(&T, usize, &Ui) -> Line<'a>,
 ) -> usize {
     let theme = &ui.theme;
-    let saved = app.visible_saved();
-    let list_active = app.nav().pane() == Pane::List;
     let height = inner.height as usize;
-    let (start, end) = visible_range(height, selected, saved.len());
+    let (start, end) = visible_range(height, selected, rows.len());
     let width = inner.width as usize;
 
-    for (row, profile) in saved[start..end].iter().enumerate() {
+    for (row, item) in rows[start..end].iter().enumerate() {
         let index = start + row;
-        let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+        let rect = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
         if list_active && index == selected {
             paint_selection(frame, rect, theme);
         }
-        let line = saved_line(profile, width, ui);
+        let line = line(item, width, ui);
         frame.render_widget(
             Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
                 theme.selection()
@@ -270,7 +226,7 @@ fn draw_saved(
             rect,
         );
     }
-    saved.len()
+    rows.len()
 }
 
 fn wifi_line<'a>(network: &WifiNetwork, width: usize, ui: &Ui) -> Line<'a> {

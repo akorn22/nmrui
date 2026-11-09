@@ -494,6 +494,7 @@ fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
                     security: SecurityKind::Wpa3,
                     interface: Some(interface),
                     hidden: true,
+                    existing: None,
                 } if ssid == "secret-net" && interface == "wlan0"
             ));
             assert_eq!(
@@ -526,6 +527,7 @@ fn hidden_open_network_connects_without_a_password() {
                     ssid,
                     hidden: true,
                     security: nmru::nm::SecurityKind::Open,
+                    existing: None,
                     ..
                 } if ssid == "hidden-open"
             ));
@@ -549,7 +551,7 @@ fn rename_saved_profile_prefills_and_emits_command() {
     for _ in 0.."office".len() {
         app.dispatch(Action::Backspace, now());
     }
-    for character in "work".chars() {
+    for character in " work ".chars() {
         app.dispatch(Action::Char(character), now());
     }
     let dispatch = app.dispatch(Action::Enter, now());
@@ -561,4 +563,99 @@ fn rename_saved_profile_prefills_and_emits_command() {
         }
         _ => panic!("expected Rename"),
     }
+}
+
+#[test]
+fn hidden_wifi_reuses_the_saved_wifi_profile_found_by_ssid() {
+    let mut app = app();
+    app.dispatch(Action::AddConnection, now());
+    for character in "office".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+
+    let Mode::Editor(editor) = app.mode() else {
+        panic!("expected add overlay");
+    };
+    assert_eq!(editor.existing_profile(), Some(OFFICE));
+    assert!(!editor.can_cycle_security());
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(secret.is_none());
+            assert!(matches!(
+                target,
+                Target::Wifi {
+                    ssid,
+                    hidden: true,
+                    existing: Some(uuid),
+                    ..
+                } if ssid == "office" && *uuid == OFFICE
+            ));
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn hidden_wifi_does_not_reuse_a_non_wifi_profile_with_the_same_name() {
+    let mut app = app();
+    app.dispatch(Action::AddConnection, now());
+    // Fixture VPN display id; the old backend looked this up by connection.id.
+    for character in "wg-home".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(secret.is_none());
+            assert!(matches!(
+                target,
+                Target::Wifi {
+                    ssid,
+                    hidden: true,
+                    existing: None,
+                    ..
+                } if ssid == "wg-home"
+            ));
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn hidden_ssid_preserves_leading_and_trailing_spaces() {
+    let mut app = app();
+    app.dispatch(Action::AddConnection, now());
+    for character in "  spaced  ".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::Activate { target, .. } => {
+            assert!(matches!(
+                target,
+                Target::Wifi { ssid, .. } if ssid == "  spaced  "
+            ));
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn hidden_ssid_longer_than_32_bytes_is_rejected() {
+    let mut app = app();
+    app.dispatch(Action::AddConnection, now());
+    for character in "a".repeat(33).chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::Editor(_)));
+    let toast = app.toasts().iter().last().expect("validation toast");
+    assert_eq!(toast.text(), "SSID cannot be longer than 32 bytes");
 }

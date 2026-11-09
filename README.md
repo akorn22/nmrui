@@ -100,8 +100,10 @@ nmru [--config PATH] [--ascii] [--theme NAME] [-v...] [--version]
 `H` opens the add editor for a network that does not broadcast its SSID; `R`
 opens the same editor in saved-profile mode with the current name prefilled.
 In the add editor, `Tab` / `Shift-Tab` cycles between open, WPA2, WPA3, and
-WPA2/WPA3 mixed security. Edit works on the Saved tab and on a saved profile
-selected in any list.
+WPA2/WPA3 mixed security. If a saved Wi-Fi profile with the typed SSID already
+exists, nmru reuses that exact profile, leaves its security unchanged, and only
+marks it hidden, so the security choice is not shown. Edit works on the Saved
+tab and on a saved profile selected in any list.
 
 The UI is designed to remain usable at 80×24. Below 60×18 it shows a
 "terminal too small" panel instead of a broken layout.

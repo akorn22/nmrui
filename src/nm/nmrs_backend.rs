@@ -39,6 +39,24 @@ impl NmrsBackend {
         let snapshot = self.nm.snapshot().await.map_err(AppError::from)?;
         let uuid = match target {
             Target::Wifi {
+                existing: Some(uuid),
+                ..
+            } => snapshot
+                .active_connections
+                .iter()
+                .find(|connection| {
+                    matches!(connection, ActiveConnection::Wifi(_))
+                        && active_connection_uuid(connection) == Some(*uuid)
+                })
+                .and_then(active_connection_uuid),
+            Target::Profile { uuid, .. }
+            | Target::WifiProfile { uuid, .. }
+            | Target::Vpn { uuid } => snapshot
+                .active_connections
+                .iter()
+                .find(|connection| active_connection_uuid(connection) == Some(*uuid))
+                .and_then(active_connection_uuid),
+            Target::Wifi {
                 ssid, interface, ..
             } => snapshot
                 .active_connections
@@ -55,13 +73,6 @@ impl NmrsBackend {
                     )
                 })
                 .and_then(active_connection_uuid),
-            Target::Profile { uuid, .. }
-            | Target::WifiProfile { uuid, .. }
-            | Target::Vpn { uuid } => snapshot
-                .active_connections
-                .iter()
-                .find(|connection| active_connection_uuid(connection) == Some(*uuid))
-                .and_then(active_connection_uuid),
         };
         Ok(uuid)
     }
@@ -69,36 +80,31 @@ impl NmrsBackend {
     /// Create or update a profile for a network that does not broadcast its
     /// SSID, then activate it.
     ///
-    /// An existing profile (same connection id, usually the SSID) is updated in
-    /// place so its static addresses, DNS, MAC randomisation and autoconnect
-    /// priority survive. A missing profile is created with the hidden flag set.
+    /// The UI passes the exact saved Wi-Fi profile UUID it matched by SSID.
+    /// That profile is updated in place so its security, static addresses,
+    /// DNS, MAC randomisation and autoconnect priority survive. A missing
+    /// profile is created with the selected security and hidden flag.
     async fn activate_hidden(
         &self,
         ssid: &str,
         credentials: nmrs::WifiSecurity,
         interface: Option<&str>,
+        existing: Option<Uuid>,
     ) -> Result<(), AppError> {
-        if let Some(uuid) = self
-            .nm
-            .get_saved_connection_uuid(ssid)
-            .await
-            .map_err(AppError::from)?
-        {
-            let psk = match &credentials {
-                nmrs::WifiSecurity::WpaPsk { psk } | nmrs::WifiSecurity::Sae { psk } => {
-                    Some(psk.as_str())
-                }
-                _ => None,
-            };
+        if let Some(uuid) = existing {
+            // Do not touch security here: the UI hides the security choice for
+            // an existing profile, so the stored key-mgmt and secret remain
+            // authoritative. Flipping only `hidden` avoids writing a PSK into
+            // an open profile or silently changing WPA2 to WPA3.
             self.nm
-                .update_saved_connection(&uuid, hidden_wifi_patch(psk))
+                .update_saved_connection(&uuid.to_string(), hidden_wifi_patch())
                 .await
                 .map_err(AppError::from)?;
             let mut config = ConnectByUuidConfig::default();
             config.interface = interface;
             return self
                 .nm
-                .connect_by_uuid(&uuid, config)
+                .connect_by_uuid(&uuid.to_string(), config)
                 .await
                 .map_err(AppError::from);
         }
@@ -313,10 +319,23 @@ impl NetworkBackend for NmrsBackend {
                 security,
                 interface,
                 hidden,
+                existing,
             } => {
+                // Existing hidden profiles keep their stored security, so no
+                // password is required or accepted here.
+                if *hidden && existing.is_some() {
+                    return self
+                        .activate_hidden(
+                            ssid,
+                            nmrs::WifiSecurity::Open,
+                            interface.as_deref(),
+                            *existing,
+                        )
+                        .await;
+                }
                 let credentials = wifi_credentials(*security, secret)?;
                 if *hidden {
-                    self.activate_hidden(ssid, credentials, interface.as_deref())
+                    self.activate_hidden(ssid, credentials, interface.as_deref(), None)
                         .await
                 } else {
                     self.nm
@@ -518,20 +537,15 @@ fn wifi_psk_patch(psk: &str) -> SettingsPatch {
     patch
 }
 
-/// Patch an existing hidden-network profile without touching its other keys.
-fn hidden_wifi_patch(psk: Option<&str>) -> SettingsPatch {
-    use nmrs::raw::zvariant::{OwnedValue, Str};
+/// Mark an existing Wi-Fi profile as hidden without touching its security.
+fn hidden_wifi_patch() -> SettingsPatch {
+    use nmrs::raw::zvariant::OwnedValue;
 
     let mut wireless = HashMap::new();
     wireless.insert("hidden".to_owned(), OwnedValue::from(true));
 
     let mut overlay = HashMap::new();
     overlay.insert("802-11-wireless".to_owned(), wireless);
-    if let Some(psk) = psk {
-        let mut security = HashMap::new();
-        security.insert("psk".to_owned(), OwnedValue::from(Str::from(psk)));
-        overlay.insert("802-11-wireless-security".to_owned(), security);
-    }
 
     let mut patch = SettingsPatch::default();
     patch.raw_overlay = Some(overlay);
@@ -734,20 +748,14 @@ mod tests {
     use super::{hidden_wifi_patch, parse_active_uuid, wifi_psk_patch, wifi_target_matches};
 
     #[test]
-    fn hidden_patch_marks_the_profile_and_replaces_the_secret() {
-        let patch = hidden_wifi_patch(Some("new-secret"));
-        let overlay = patch.raw_overlay.expect("overlay present");
-        assert_eq!(overlay.len(), 2);
-        assert!(overlay["802-11-wireless"].contains_key("hidden"));
-        assert!(overlay["802-11-wireless-security"].contains_key("psk"));
-        assert!(patch.id.is_none());
-        assert!(patch.autoconnect_priority.is_none());
-
-        // An open hidden network only flips the flag.
-        let patch = hidden_wifi_patch(None);
+    fn hidden_patch_only_flips_the_flag() {
+        let patch = hidden_wifi_patch();
         let overlay = patch.raw_overlay.expect("overlay present");
         assert_eq!(overlay.len(), 1);
         assert!(overlay["802-11-wireless"].contains_key("hidden"));
+        assert!(!overlay.contains_key("802-11-wireless-security"));
+        assert!(patch.id.is_none());
+        assert!(patch.autoconnect_priority.is_none());
     }
 
     #[test]

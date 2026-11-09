@@ -92,6 +92,18 @@ fn hidden_wifi_modal() {
 }
 
 #[test]
+fn hidden_wifi_existing_profile_hides_security_choice() {
+    let mut app = app();
+    dispatch(&mut app, Action::AddConnection);
+    for character in "office".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    let rendered = render(&app, WIDTH, HEIGHT, false);
+    assert!(rendered.contains("Existing saved profile will be reused"));
+    assert!(!rendered.contains("Security:"));
+}
+
+#[test]
 fn rename_modal() {
     let mut app = app();
     select_saved(&mut app, "office");

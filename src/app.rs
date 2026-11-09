@@ -12,7 +12,7 @@ use crate::nm::{
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
 use crate::state::mode::{
-    Browse, ConfirmForget, ConnectionEditor, Details, EditorKind, Filter, Help, Mode,
+    Browse, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
 };
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
@@ -253,6 +253,17 @@ impl App {
     /// both store their passphrase in `802-11-wireless-security.psk`.
     fn retry_plan(&self, target: &Target, error: &AppError) -> RetryPlan {
         match target {
+            // A hidden-network add that matched an existing saved Wi-Fi
+            // profile has no fresh password yet. If activation fails, prompt
+            // and update only that profile's PSK.
+            Target::Wifi {
+                existing: Some(uuid),
+                interface,
+                ..
+            } => RetryPlan::Password(Target::WifiProfile {
+                uuid: *uuid,
+                interface: interface.clone(),
+            }),
             Target::Wifi { security, .. } if security.needs_password() => {
                 RetryPlan::Password(target.clone())
             }
@@ -701,7 +712,7 @@ impl App {
     ) -> Mode {
         match action {
             Action::Escape => {
-                let message = if editor.kind().is_add() {
+                let message = if editor.is_add() {
                     "Hidden network entry cancelled"
                 } else {
                     "Profile edit cancelled"
@@ -710,22 +721,32 @@ impl App {
                 editor.cancel()
             }
             Action::Enter => {
-                if editor.name().trim().is_empty() {
-                    self.toast(editor.kind().empty_message(), ToastLevel::Warning, now);
+                if let Some(message) = editor.validation_error() {
+                    self.toast(message, ToastLevel::Warning, now);
                     return Mode::Editor(editor);
                 }
-                let (kind, name, security, browse) = editor.into_parts();
-                match kind {
-                    EditorKind::AddHiddenWifi => {
+                self.sync_editor_existing(&mut editor);
+                match editor.into_submission() {
+                    EditorSubmission::AddHidden {
+                        ssid,
+                        security,
+                        existing,
+                        ..
+                    } => {
                         let target = Target::Wifi {
-                            ssid: name,
+                            ssid,
                             security,
                             interface: self.default_wifi_interface(),
                             hidden: true,
+                            existing,
                         };
                         self.start_target(target, now, commands)
                     }
-                    EditorKind::EditSaved { uuid } => {
+                    EditorSubmission::Rename {
+                        uuid,
+                        name,
+                        return_to,
+                    } => {
                         commands.push(Command::Rename {
                             uuid,
                             name: name.clone(),
@@ -735,7 +756,7 @@ impl App {
                             ToastLevel::Info,
                             now,
                         );
-                        Mode::Browse(browse)
+                        Mode::Browse(return_to)
                     }
                 }
             }
@@ -747,14 +768,17 @@ impl App {
                 editor
                     .input_mut()
                     .handle(InputRequest::InsertChar(character));
+                self.sync_editor_existing(&mut editor);
                 Mode::Editor(editor)
             }
             Action::Backspace => {
                 editor.input_mut().handle(InputRequest::DeletePrevChar);
+                self.sync_editor_existing(&mut editor);
                 Mode::Editor(editor)
             }
             Action::Delete => {
                 editor.input_mut().handle(InputRequest::DeleteNextChar);
+                self.sync_editor_existing(&mut editor);
                 Mode::Editor(editor)
             }
             Action::Left => {
@@ -775,6 +799,21 @@ impl App {
             }
             _ => Mode::Editor(editor),
         }
+    }
+
+    /// Match the typed SSID to a saved Wi-Fi profile so the backend updates
+    /// that exact UUID instead of looking up a display name that may belong to
+    /// another connection type.
+    fn sync_editor_existing(&self, editor: &mut ConnectionEditor) {
+        let existing = if editor.is_add() && !editor.name().is_empty() {
+            let interface = self.default_wifi_interface();
+            self.data
+                .saved_wifi_profile(editor.name(), interface.as_deref())
+                .map(|profile| profile.uuid)
+        } else {
+            None
+        };
+        editor.set_existing_profile(existing);
     }
 
     fn default_wifi_interface(&self) -> Option<String> {
@@ -1001,6 +1040,7 @@ impl App {
                     security: network.security,
                     interface: Some(network.interface.clone()),
                     hidden: false,
+                    existing: None,
                 })
             }
             Tab::Ethernet => {
@@ -1040,6 +1080,7 @@ impl App {
                             security: network.security,
                             interface: Some(network.interface.clone()),
                             hidden: false,
+                            existing: None,
                         })
                     })
             }

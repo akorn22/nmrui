@@ -166,6 +166,12 @@ pub enum Target {
         interface: Option<String>,
         /// Whether the network does not broadcast its SSID.
         hidden: bool,
+        /// Existing saved Wi-Fi profile to update instead of creating a new one.
+        ///
+        /// The UI resolves this by SSID and connection type, never by the
+        /// profile's display name, so a renamed profile is found again and a
+        /// wired/VPN profile with the same name is never modified.
+        existing: Option<Uuid>,
     },
     Profile {
         uuid: Uuid,
@@ -201,6 +207,11 @@ impl Target {
     #[must_use]
     pub fn needs_password(&self) -> bool {
         match self {
+            // An existing profile keeps its stored security settings; there is
+            // no security choice to honour and no reason to prompt up front.
+            Self::Wifi {
+                existing: Some(_), ..
+            } => false,
             Self::Wifi { security, .. } => security.needs_password(),
             Self::WifiProfile { .. } => true,
             Self::Profile { .. } | Self::Vpn { .. } => false,

@@ -66,8 +66,10 @@ fn hints(mode: &Mode, ui: &Ui) -> Vec<(&'static str, &'static str)> {
         Mode::Connect(ConnectFlow::Failed(_)) => vec![("⏎", "retry"), ("Esc", "close")],
         Mode::ConfirmForget(_) => vec![("⏎", "forget"), ("Esc", "cancel")],
         Mode::Editor(editor) => {
-            if editor.kind().is_add() {
+            if editor.can_cycle_security() {
                 vec![("⏎", "connect"), ("Tab", "security"), ("Esc", "cancel")]
+            } else if editor.is_add() {
+                vec![("⏎", "connect"), ("Esc", "cancel")]
             } else {
                 vec![("⏎", "save"), ("Esc", "cancel")]
             }

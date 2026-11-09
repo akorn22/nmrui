@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::nm::SecurityKind;
 use crate::state::connect::ConnectFlow;
 use crate::state::mode::{ConnectionEditor, Details, Mode};
 use crate::theme::Theme;
@@ -301,11 +302,14 @@ fn draw_confirm(frame: &mut Frame, ui: &Ui, area: Rect, name: &str) {
 
 fn draw_editor(frame: &mut Frame, ui: &Ui, area: Rect, editor: &ConnectionEditor) {
     let theme = &ui.theme;
-    let add = editor.kind().is_add();
-    let title = if add {
-        " New hidden Wi-Fi ".to_owned()
-    } else {
+    let add = editor.is_add();
+    let existing = editor.existing_profile().is_some();
+    let title = if !add {
         " Edit saved profile ".to_owned()
+    } else if existing {
+        " Hidden Wi-Fi ".to_owned()
+    } else {
+        " New hidden Wi-Fi ".to_owned()
     };
     let color = if add { theme.blue() } else { theme.cyan() };
     let rect = centered(
@@ -357,23 +361,55 @@ fn draw_editor(frame: &mut Frame, ui: &Ui, area: Rect, editor: &ConnectionEditor
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(
-                    format!(" {} ", theme.icons.lock),
-                    Style::default().fg(theme.yellow()),
+                    format!(
+                        " {} ",
+                        if existing {
+                            theme.icons.saved
+                        } else {
+                            theme.icons.lock
+                        }
+                    ),
+                    Style::default().fg(if existing {
+                        theme.cyan()
+                    } else {
+                        theme.yellow()
+                    }),
                 ),
-                Span::styled(
-                    format!("Security: {}", editor.security().label()),
-                    Style::default().fg(theme.fg()),
-                ),
-                Span::styled(
-                    "   (Tab / Shift-Tab to change)",
-                    Style::default().fg(theme.muted()),
-                ),
+                if existing {
+                    Span::styled(
+                        "Existing saved profile will be reused",
+                        Style::default().fg(theme.fg()),
+                    )
+                } else {
+                    Span::styled(
+                        format!(
+                            "Security: {}",
+                            editor.security().unwrap_or(SecurityKind::Open).label()
+                        ),
+                        Style::default().fg(theme.fg()),
+                    )
+                },
+                if existing {
+                    Span::styled(
+                        "   (security is unchanged)",
+                        Style::default().fg(theme.muted()),
+                    )
+                } else {
+                    Span::styled(
+                        "   (Tab / Shift-Tab to change)",
+                        Style::default().fg(theme.muted()),
+                    )
+                },
             ])),
             lines[2],
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "Enter connect    Tab change security    Esc cancel",
+                if existing {
+                    "Enter connect    Esc cancel"
+                } else {
+                    "Enter connect    Tab change security    Esc cancel"
+                },
                 Style::default().fg(theme.muted()),
             )))
             .alignment(Alignment::Center),

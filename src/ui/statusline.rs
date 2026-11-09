@@ -118,7 +118,7 @@ fn mode_color(mode: &Mode, ui: &Ui) -> ratatui::style::Color {
         Mode::Connect(_) => theme.yellow(),
         Mode::ConfirmForget(_) => theme.red(),
         Mode::Editor(editor) => {
-            if editor.kind().is_add() {
+            if editor.is_add() {
                 theme.blue()
             } else {
                 theme.cyan()

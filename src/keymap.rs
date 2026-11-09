@@ -37,7 +37,7 @@ pub fn map_key(key: &KeyEvent, mode: &Mode) -> Option<Action> {
             _ => None,
         },
         Mode::Editor(editor) => {
-            if editor.kind().is_add() {
+            if editor.can_cycle_security() {
                 match key.code {
                     KeyCode::Tab => Some(Action::CycleSecurity(1)),
                     KeyCode::BackTab => Some(Action::CycleSecurity(-1)),
