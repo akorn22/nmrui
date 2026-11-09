@@ -140,6 +140,20 @@ impl SecurityKind {
     pub fn is_supported(self) -> bool {
         matches!(self, Self::Open | Self::Wpa2 | Self::Wpa3 | Self::Wpa2Wpa3)
     }
+
+    /// Security modes that can be created for a hidden network.
+    pub const SELECTABLE: [Self; 4] = [Self::Open, Self::Wpa2, Self::Wpa3, Self::Wpa2Wpa3];
+
+    /// Cycle through [`Self::SELECTABLE`] by `delta`.
+    #[must_use]
+    pub fn cycle(self, delta: i32) -> Self {
+        let index = Self::SELECTABLE
+            .iter()
+            .position(|kind| *kind == self)
+            .unwrap_or(1) as i32;
+        let next = (index + delta).rem_euclid(Self::SELECTABLE.len() as i32);
+        Self::SELECTABLE[next as usize]
+    }
 }
 
 /// A connection attempt target. Secrets are deliberately *not* part of a target:
@@ -150,6 +164,8 @@ pub enum Target {
         ssid: String,
         security: SecurityKind,
         interface: Option<String>,
+        /// Whether the network does not broadcast its SSID.
+        hidden: bool,
     },
     Profile {
         uuid: Uuid,
@@ -493,6 +509,13 @@ pub trait NetworkBackend: Send + Sync + 'static {
         enabled: bool,
     ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
 
+    /// Change a saved connection's `connection.id`.
+    fn rename<'a>(
+        &'a self,
+        uuid: Uuid,
+        name: &'a str,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + 'a;
+
     fn forget<'a>(
         &'a self,
         target: &'a Target,
@@ -547,6 +570,17 @@ mod tests {
             }
             .needs_password()
         );
+    }
+
+    #[test]
+    fn hidden_security_choices_cycle() {
+        assert_eq!(SecurityKind::Open.cycle(1), SecurityKind::Wpa2);
+        assert_eq!(SecurityKind::Wpa2.cycle(1), SecurityKind::Wpa3);
+        assert_eq!(SecurityKind::Wpa3.cycle(1), SecurityKind::Wpa2Wpa3);
+        assert_eq!(SecurityKind::Wpa2Wpa3.cycle(1), SecurityKind::Open);
+        assert_eq!(SecurityKind::Open.cycle(-1), SecurityKind::Wpa2Wpa3);
+        // Unsupported kinds snap back to the first secure choice.
+        assert_eq!(SecurityKind::Enterprise.cycle(0), SecurityKind::Wpa2);
     }
 
     #[test]

@@ -29,4 +29,4 @@ expression: "render(&app, WIDTH, HEIGHT, true)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ NORMAL | * wlan0 · home-5G | 192.168.1.42/24 | **** 92% | Internet                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ? help   Enter connect   d disconnect   x forget   a autoconnect   w wi-fi   r rescan   / filter
+ ? help   Enter connect   d disconnect   x forget   a autoconnect   R rename   H hidden   w wi-fi

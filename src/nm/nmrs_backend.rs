@@ -10,6 +10,7 @@ use super::{
     NetworkBackend, Radios, SavedKind, SavedProfile, SecurityKind, Snapshot, Target, VpnProfile,
     WifiNetwork,
 };
+use nmrs::builders::WifiConnectionBuilder;
 use nmrs::{ActiveConnection, ConnectByUuidConfig, ConnectionError, NetworkManager, SettingsPatch};
 
 /// How long to wait for NetworkManager to publish the active connection of an
@@ -63,6 +64,64 @@ impl NmrsBackend {
                 .and_then(active_connection_uuid),
         };
         Ok(uuid)
+    }
+
+    /// Create or update a profile for a network that does not broadcast its
+    /// SSID, then activate it.
+    ///
+    /// An existing profile (same connection id, usually the SSID) is updated in
+    /// place so its static addresses, DNS, MAC randomisation and autoconnect
+    /// priority survive. A missing profile is created with the hidden flag set.
+    async fn activate_hidden(
+        &self,
+        ssid: &str,
+        credentials: nmrs::WifiSecurity,
+        interface: Option<&str>,
+    ) -> Result<(), AppError> {
+        if let Some(uuid) = self
+            .nm
+            .get_saved_connection_uuid(ssid)
+            .await
+            .map_err(AppError::from)?
+        {
+            let psk = match &credentials {
+                nmrs::WifiSecurity::WpaPsk { psk } | nmrs::WifiSecurity::Sae { psk } => {
+                    Some(psk.as_str())
+                }
+                _ => None,
+            };
+            self.nm
+                .update_saved_connection(&uuid, hidden_wifi_patch(psk))
+                .await
+                .map_err(AppError::from)?;
+            let mut config = ConnectByUuidConfig::default();
+            config.interface = interface;
+            return self
+                .nm
+                .connect_by_uuid(&uuid, config)
+                .await
+                .map_err(AppError::from);
+        }
+
+        let builder = WifiConnectionBuilder::new(ssid)
+            .hidden(true)
+            .ipv4_auto()
+            .ipv6_auto();
+        let builder = match credentials {
+            nmrs::WifiSecurity::Open => builder.open(),
+            nmrs::WifiSecurity::WpaPsk { psk } => builder.wpa_psk(psk),
+            nmrs::WifiSecurity::Sae { psk } => builder.sae(psk),
+            _ => {
+                return Err(AppError::Message(
+                    "unsupported Wi-Fi security for a hidden network".into(),
+                ));
+            }
+        };
+        self.nm
+            .add_and_activate_connection(builder.build(), interface, None)
+            .await
+            .map(|_| ())
+            .map_err(AppError::from)
     }
 }
 
@@ -253,40 +312,18 @@ impl NetworkBackend for NmrsBackend {
                 ssid,
                 security,
                 interface,
+                hidden,
             } => {
-                let credentials = match security {
-                    SecurityKind::Open => nmrs::WifiSecurity::Open,
-                    SecurityKind::Wpa2 | SecurityKind::Wpa2Wpa3 => nmrs::WifiSecurity::WpaPsk {
-                        psk: required_secret(secret)?,
-                    },
-                    SecurityKind::Wpa3 => nmrs::WifiSecurity::Sae {
-                        psk: required_secret(secret)?,
-                    },
-                    SecurityKind::Enterprise => {
-                        return Err(AppError::Message(
-                            "802.1X / enterprise Wi-Fi is not supported in v1".into(),
-                        ));
-                    }
-                    SecurityKind::Wep => {
-                        return Err(AppError::Message(
-                            "WEP networks are not supported in v1".into(),
-                        ));
-                    }
-                    SecurityKind::Owe => {
-                        return Err(AppError::Message(
-                            "OWE networks are not supported in v1".into(),
-                        ));
-                    }
-                    SecurityKind::Unknown => {
-                        return Err(AppError::Message(
-                            "this network's security type is unknown or unsupported".into(),
-                        ));
-                    }
-                };
-                self.nm
-                    .connect(ssid, interface.as_deref(), credentials)
-                    .await
-                    .map_err(AppError::from)
+                let credentials = wifi_credentials(*security, secret)?;
+                if *hidden {
+                    self.activate_hidden(ssid, credentials, interface.as_deref())
+                        .await
+                } else {
+                    self.nm
+                        .connect(ssid, interface.as_deref(), credentials)
+                        .await
+                        .map_err(AppError::from)
+                }
             }
             // `Target::Profile` intentionally uses the credentials already
             // stored in the profile.
@@ -392,6 +429,19 @@ impl NetworkBackend for NmrsBackend {
             .map_err(AppError::from)
     }
 
+    async fn rename(&self, uuid: Uuid, name: &str) -> Result<(), AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::Message("connection name cannot be empty".into()));
+        }
+        let mut patch = SettingsPatch::default();
+        patch.id = Some(name.to_owned());
+        self.nm
+            .update_saved_connection(&uuid.to_string(), patch)
+            .await
+            .map_err(AppError::from)
+    }
+
     async fn forget(&self, target: &Target) -> Result<(), AppError> {
         match target {
             Target::Wifi { ssid, .. } => self.nm.forget(ssid).await.map_err(AppError::from),
@@ -422,6 +472,34 @@ fn required_secret(secret: Option<&str>) -> Result<String, AppError> {
         .ok_or_else(|| AppError::Message("a password is required for this network".into()))
 }
 
+/// Translate a UI security choice and optional secret into nmrs credentials.
+fn wifi_credentials(
+    security: SecurityKind,
+    secret: Option<&str>,
+) -> Result<nmrs::WifiSecurity, AppError> {
+    match security {
+        SecurityKind::Open => Ok(nmrs::WifiSecurity::Open),
+        SecurityKind::Wpa2 | SecurityKind::Wpa2Wpa3 => Ok(nmrs::WifiSecurity::WpaPsk {
+            psk: required_secret(secret)?,
+        }),
+        SecurityKind::Wpa3 => Ok(nmrs::WifiSecurity::Sae {
+            psk: required_secret(secret)?,
+        }),
+        SecurityKind::Enterprise => Err(AppError::Message(
+            "802.1X / enterprise Wi-Fi is not supported in v1".into(),
+        )),
+        SecurityKind::Wep => Err(AppError::Message(
+            "WEP networks are not supported in v1".into(),
+        )),
+        SecurityKind::Owe => Err(AppError::Message(
+            "OWE networks are not supported in v1".into(),
+        )),
+        SecurityKind::Unknown => Err(AppError::Message(
+            "this network's security type is unknown or unsupported".into(),
+        )),
+    }
+}
+
 /// Build a settings patch that replaces only the Wi-Fi passphrase.
 ///
 /// `802-11-wireless-security.psk` holds the passphrase for both WPA-PSK and
@@ -434,6 +512,26 @@ fn wifi_psk_patch(psk: &str) -> SettingsPatch {
     entries.insert("psk".to_owned(), OwnedValue::from(Str::from(psk)));
     let mut overlay = HashMap::new();
     overlay.insert("802-11-wireless-security".to_owned(), entries);
+
+    let mut patch = SettingsPatch::default();
+    patch.raw_overlay = Some(overlay);
+    patch
+}
+
+/// Patch an existing hidden-network profile without touching its other keys.
+fn hidden_wifi_patch(psk: Option<&str>) -> SettingsPatch {
+    use nmrs::raw::zvariant::{OwnedValue, Str};
+
+    let mut wireless = HashMap::new();
+    wireless.insert("hidden".to_owned(), OwnedValue::from(true));
+
+    let mut overlay = HashMap::new();
+    overlay.insert("802-11-wireless".to_owned(), wireless);
+    if let Some(psk) = psk {
+        let mut security = HashMap::new();
+        security.insert("psk".to_owned(), OwnedValue::from(Str::from(psk)));
+        overlay.insert("802-11-wireless-security".to_owned(), security);
+    }
 
     let mut patch = SettingsPatch::default();
     patch.raw_overlay = Some(overlay);
@@ -633,7 +731,24 @@ fn _assert_error_is_send_sync() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_active_uuid, wifi_psk_patch, wifi_target_matches};
+    use super::{hidden_wifi_patch, parse_active_uuid, wifi_psk_patch, wifi_target_matches};
+
+    #[test]
+    fn hidden_patch_marks_the_profile_and_replaces_the_secret() {
+        let patch = hidden_wifi_patch(Some("new-secret"));
+        let overlay = patch.raw_overlay.expect("overlay present");
+        assert_eq!(overlay.len(), 2);
+        assert!(overlay["802-11-wireless"].contains_key("hidden"));
+        assert!(overlay["802-11-wireless-security"].contains_key("psk"));
+        assert!(patch.id.is_none());
+        assert!(patch.autoconnect_priority.is_none());
+
+        // An open hidden network only flips the flag.
+        let patch = hidden_wifi_patch(None);
+        let overlay = patch.raw_overlay.expect("overlay present");
+        assert_eq!(overlay.len(), 1);
+        assert!(overlay["802-11-wireless"].contains_key("hidden"));
+    }
 
     #[test]
     fn malformed_active_uuids_are_skipped() {

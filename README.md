@@ -21,13 +21,14 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ? help   ⏎ connect   d disconnect   x forget   a autoconnect   / filter   q quit
+ ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R rename   H hidden
 ```
 
 ## Features
 
-- Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE), disconnect, forget, and
-  saved-profile activation
+- Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE), hidden-network joins,
+  disconnect, forget, and saved-profile activation
+- Saved-profile renaming (`connection.id`) and autoconnect toggle
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -85,6 +86,8 @@ nmru [--config PATH] [--ascii] [--theme NAME] [-v...] [--version]
 | `d` | Disconnect selected connection |
 | `x` | Forget selected saved profile |
 | `a` | Toggle autoconnect |
+| `R` | Rename the selected saved profile |
+| `H` | Join a hidden Wi-Fi network |
 | `w` | Toggle the Wi-Fi radio |
 | `r` | Rescan Wi-Fi (cooldown-aware) |
 | `/` | Filter the current list |
@@ -92,6 +95,10 @@ nmru [--config PATH] [--ascii] [--theme NAME] [-v...] [--version]
 | `?` | Toggle help |
 | `q` | Quit |
 | `Esc` | Close modal, clear filter, or cancel activation |
+
+In the hidden Wi-Fi overlay, `Tab` / `Shift-Tab` cycles between open, WPA2,
+WPA3, and WPA2/WPA3 mixed security. Rename works on the Saved tab (and on a
+saved profile selected in any list).
 
 The UI is designed to remain usable at 80×24. Below 60×18 it shows a
 "terminal too small" panel instead of a broken layout.

@@ -117,6 +117,8 @@ fn mode_color(mode: &Mode, ui: &Ui) -> ratatui::style::Color {
         Mode::Filter(_) => theme.purple(),
         Mode::Connect(_) => theme.yellow(),
         Mode::ConfirmForget(_) => theme.red(),
+        Mode::HiddenWifi(_) => theme.blue(),
+        Mode::Rename(_) => theme.cyan(),
         Mode::Details(_) | Mode::Help(_) => theme.cyan(),
     }
 }

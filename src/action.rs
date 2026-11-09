@@ -19,6 +19,9 @@ pub enum Action {
     Enter,
     Disconnect,
     Forget,
+    Rename,
+    HiddenWifi,
+    CycleSecurity(i32),
     ToggleAutoconnect,
     ToggleWifi,
     Rescan,
@@ -97,6 +100,10 @@ pub enum Command {
     Forget {
         target: Target,
     },
+    Rename {
+        uuid: Uuid,
+        name: String,
+    },
 }
 
 /// Classifies non-connect worker results for toast text.
@@ -106,6 +113,7 @@ pub enum Operation {
     Scan,
     Disconnect,
     Forget,
+    Rename,
     ToggleWifi,
     ToggleAutoconnect,
     Cancel,

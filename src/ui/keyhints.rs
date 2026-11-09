@@ -50,6 +50,8 @@ fn hints(mode: &Mode, ui: &Ui) -> Vec<(&'static str, &'static str)> {
             ("d", "disconnect"),
             ("x", "forget"),
             ("a", "autoconnect"),
+            ("R", "rename"),
+            ("H", "hidden"),
             ("w", "wi-fi"),
             ("r", "rescan"),
             ("/", "filter"),
@@ -63,6 +65,8 @@ fn hints(mode: &Mode, ui: &Ui) -> Vec<(&'static str, &'static str)> {
         Mode::Connect(ConnectFlow::InFlight(_)) => vec![("Esc", "cancel connection")],
         Mode::Connect(ConnectFlow::Failed(_)) => vec![("⏎", "retry"), ("Esc", "close")],
         Mode::ConfirmForget(_) => vec![("⏎", "forget"), ("Esc", "cancel")],
+        Mode::HiddenWifi(_) => vec![("⏎", "connect"), ("Tab", "security"), ("Esc", "cancel")],
+        Mode::Rename(_) => vec![("⏎", "save"), ("Esc", "cancel")],
         Mode::Details(_) | Mode::Help(_) => vec![("Esc", "close")],
     }
     .into_iter()

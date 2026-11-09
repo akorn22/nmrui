@@ -172,6 +172,21 @@ async fn handle_command<B: NetworkBackend>(
                 refresh(backend, event_tx).await;
             }
         }
+        Command::Rename { uuid, name } => {
+            let result = backend.rename(uuid, &name).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::Rename,
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
         Command::Forget { target } => {
             let result = backend.forget(&target).await;
             let ok = result.is_ok();

@@ -6,26 +6,26 @@ expression: "render(&app, WIDTH, HEIGHT, false)"
 │  󰤨 Wi-Fi 5 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Devices ──────────────╮╭ 󰤨 Wi-Fi · not scanned ──────────────────────────────────────────────────╮
-│ 󰤨 wlan0    connected  ││ 󰤨 home-5G                                        WPA2     5G   ▂▄▆█  92%│
-│ 󰈀 eth0    ╭ Keybindings ─────────────────────────────────────────────────────────────╮G ▂▄▆_  70%│
-│           │ j / k, ↓ / ↑      move selection                                         │  ▂▄▆█  80%│
-│           │ g / G             top / bottom                                           │  ▂▄▆_  61%│
-│           │ Ctrl-d / Ctrl-u   half page down / up                                    │  ▂▄__  34%│
-│           │ Tab / Shift-Tab   switch pane                                            │           │
+│ 󰤨 wlan0   ╭ Keybindings ─────────────────────────────────────────────────────────────╮  ▂▄▆█  92%│
+│ 󰈀 eth0    │ j / k, ↓ / ↑      move selection                                         │  ▂▄▆_  70%│
+│           │ g / G             top / bottom                                           │  ▂▄▆█  80%│
+│           │ Ctrl-d / Ctrl-u   half page down / up                                    │  ▂▄▆_  61%│
+│           │ Tab / Shift-Tab   switch pane                                            │  ▂▄__  34%│
 │           │ h / l, 1–4        switch tab                                             │           │
 │           │ Enter             connect / activate                                     │           │
 │           │ d                 disconnect                                             │           │
 │           │ x                 forget saved profile                                   │           │
 │           │ a                 toggle autoconnect                                     │           │
+│           │ R                 rename saved profile                                   │           │
+│           │ H                 join hidden Wi-Fi                                      │           │
 │           │ w                 toggle Wi-Fi radio                                     │           │
 │           │ r                 rescan (cooldown-aware)                                │           │
-│           │ /                 filter current list                                    │           │
-│ ── Radios │ e                 details                                                │           │
-│   󰤨 Wi-Fi │ ?                 toggle this help                                       │           │
-│    WWAN  │ q                 quit                                                   │           │
+│ ── Radios │ /                 filter current list                                    │           │
+│   󰤨 Wi-Fi │ e                 details                                                │           │
+│    WWAN  │ ?                 toggle this help                                       │           │
+│           │ q                 quit                                                   │           │
 │           ╰──────────────────────────────────────────────────────────────────────────╯           │
-│                                                                                                  │
-╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+╰────────────                                                                            ──────────╯
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ HELP │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

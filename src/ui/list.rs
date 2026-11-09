@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::nm::{Device, DeviceKind, SavedKind, SavedProfile, VpnProfile, WifiNetwork};
-use crate::state::nav::Tab;
+use crate::state::nav::{Pane, Tab};
 use crate::theme::Theme;
 use crate::ui::Ui;
 use crate::widgets::signal;
@@ -96,7 +96,7 @@ pub fn pane_block<'a>(title: Line<'a>, active: bool, theme: &Theme) -> Block<'a>
 pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
     let theme = &ui.theme;
     let tab = app.nav().tab();
-    let pane_active = app.nav().pane() == crate::state::nav::Pane::List;
+    let pane_active = app.nav().pane() == Pane::List;
     let mut title = format!(" {} {} ", tab_icon(tab, ui), tab.label());
     let scan_label = app.scan_label(std::time::Instant::now());
     title.push_str("· ");
@@ -119,7 +119,8 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
         return;
     }
 
-    let selected = app.nav().current();
+    // The list keeps its own selection while the device sidebar is focused.
+    let selected = app.nav().selected(tab, Pane::List);
     let len = match tab {
         Tab::Wifi => draw_wifi(frame, app, ui, inner, selected),
         Tab::Ethernet => draw_ethernet(frame, app, ui, inner, selected),
@@ -149,6 +150,7 @@ fn draw_wifi(
 ) -> usize {
     let theme = &ui.theme;
     let networks = app.visible_networks();
+    let list_active = app.nav().pane() == Pane::List;
     let height = inner.height as usize;
     let (start, end) = visible_range(height, selected, networks.len());
     let width = inner.width as usize;
@@ -156,12 +158,12 @@ fn draw_wifi(
     for (row, network) in networks[start..end].iter().enumerate() {
         let index = start + row;
         let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if index == selected && app.nav().pane() == crate::state::nav::Pane::List {
+        if list_active && index == selected {
             paint_selection(frame, rect, theme);
         }
         let line = wifi_line(network, width, ui);
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if index == selected {
+            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
                 theme.selection()
             } else {
                 theme.bg()
@@ -181,6 +183,7 @@ fn draw_ethernet(
 ) -> usize {
     let theme = &ui.theme;
     let devices = app.visible_ethernet();
+    let list_active = app.nav().pane() == Pane::List;
     let height = inner.height as usize;
     let (start, end) = visible_range(height, selected, devices.len());
     let width = inner.width as usize;
@@ -188,12 +191,12 @@ fn draw_ethernet(
     for (row, device) in devices[start..end].iter().enumerate() {
         let index = start + row;
         let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if index == selected && app.nav().pane() == crate::state::nav::Pane::List {
+        if list_active && index == selected {
             paint_selection(frame, rect, theme);
         }
         let line = ethernet_line(device, width, ui);
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if index == selected {
+            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
                 theme.selection()
             } else {
                 theme.bg()
@@ -213,6 +216,7 @@ fn draw_vpns(
 ) -> usize {
     let theme = &ui.theme;
     let vpns = app.visible_vpns();
+    let list_active = app.nav().pane() == Pane::List;
     let height = inner.height as usize;
     let (start, end) = visible_range(height, selected, vpns.len());
     let width = inner.width as usize;
@@ -220,12 +224,12 @@ fn draw_vpns(
     for (row, vpn) in vpns[start..end].iter().enumerate() {
         let index = start + row;
         let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if index == selected && app.nav().pane() == crate::state::nav::Pane::List {
+        if list_active && index == selected {
             paint_selection(frame, rect, theme);
         }
         let line = vpn_line(vpn, width, ui);
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if index == selected {
+            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
                 theme.selection()
             } else {
                 theme.bg()
@@ -245,6 +249,7 @@ fn draw_saved(
 ) -> usize {
     let theme = &ui.theme;
     let saved = app.visible_saved();
+    let list_active = app.nav().pane() == Pane::List;
     let height = inner.height as usize;
     let (start, end) = visible_range(height, selected, saved.len());
     let width = inner.width as usize;
@@ -252,12 +257,12 @@ fn draw_saved(
     for (row, profile) in saved[start..end].iter().enumerate() {
         let index = start + row;
         let rect = ratatui::layout::Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-        if index == selected && app.nav().pane() == crate::state::nav::Pane::List {
+        if list_active && index == selected {
             paint_selection(frame, rect, theme);
         }
         let line = saved_line(profile, width, ui);
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(if index == selected {
+            Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
                 theme.selection()
             } else {
                 theme.bg()

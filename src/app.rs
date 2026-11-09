@@ -11,7 +11,7 @@ use crate::nm::{
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
-use crate::state::mode::{Browse, ConfirmForget, Details, Filter, Help, Mode};
+use crate::state::mode::{Browse, ConfirmForget, Details, Filter, Help, HiddenWifi, Mode, Rename};
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
 use crate::ui::toasts::{ToastLevel, Toasts};
@@ -337,6 +337,10 @@ impl App {
                     now,
                 ),
             },
+            Operation::Rename => match result {
+                Ok(()) => self.toast("Profile renamed", ToastLevel::Success, now),
+                Err(error) => self.toast(format!("Rename failed: {error}"), ToastLevel::Error, now),
+            },
             Operation::Cancel => {
                 if let Err(error) = result {
                     self.toast(
@@ -377,6 +381,8 @@ impl App {
             Mode::ConfirmForget(confirm) => {
                 self.dispatch_confirm(confirm, action, now, &mut commands)
             }
+            Mode::HiddenWifi(hidden) => self.dispatch_hidden(hidden, action, now, &mut commands),
+            Mode::Rename(rename) => self.dispatch_rename(rename, action, now, &mut commands),
             Mode::Details(details) => match action {
                 Action::Escape => details.close(),
                 _ => Mode::Details(details),
@@ -516,6 +522,17 @@ impl App {
                     return Mode::Details(Details::new(title, rows, browse));
                 }
                 self.toast("Nothing selected", ToastLevel::Warning, now);
+            }
+            Action::HiddenWifi => return Mode::HiddenWifi(HiddenWifi::new(browse)),
+            Action::Rename => {
+                if let Some((uuid, _, name)) = self.selected_autoconnect_target() {
+                    return Mode::Rename(Rename::new(uuid, name, browse));
+                }
+                self.toast(
+                    "Rename is only available for saved profiles",
+                    ToastLevel::Warning,
+                    now,
+                );
             }
             Action::Help => return Mode::Help(Help::new(browse)),
             Action::Escape => return Mode::Browse(browse.clear_filter()),
@@ -672,6 +689,170 @@ impl App {
         }
     }
 
+    fn dispatch_hidden(
+        &mut self,
+        mut hidden: HiddenWifi,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        match action {
+            Action::Escape => {
+                self.toast("Hidden network entry cancelled", ToastLevel::Info, now);
+                hidden.cancel()
+            }
+            Action::Enter => {
+                if hidden.ssid().trim().is_empty() {
+                    self.toast("SSID cannot be empty", ToastLevel::Warning, now);
+                    return Mode::HiddenWifi(hidden);
+                }
+                let (ssid, security, _browse) = hidden.into_parts();
+                let target = Target::Wifi {
+                    ssid,
+                    security,
+                    interface: self.default_wifi_interface(),
+                    hidden: true,
+                };
+                self.start_target(target, now, commands)
+            }
+            Action::CycleSecurity(delta) => {
+                hidden.cycle_security(delta);
+                Mode::HiddenWifi(hidden)
+            }
+            Action::Char(character) => {
+                hidden
+                    .input_mut()
+                    .handle(InputRequest::InsertChar(character));
+                Mode::HiddenWifi(hidden)
+            }
+            Action::Backspace => {
+                hidden.input_mut().handle(InputRequest::DeletePrevChar);
+                Mode::HiddenWifi(hidden)
+            }
+            Action::Delete => {
+                hidden.input_mut().handle(InputRequest::DeleteNextChar);
+                Mode::HiddenWifi(hidden)
+            }
+            Action::Left => {
+                hidden.input_mut().handle(InputRequest::GoToPrevChar);
+                Mode::HiddenWifi(hidden)
+            }
+            Action::Right => {
+                hidden.input_mut().handle(InputRequest::GoToNextChar);
+                Mode::HiddenWifi(hidden)
+            }
+            Action::Home => {
+                hidden.input_mut().handle(InputRequest::GoToStart);
+                Mode::HiddenWifi(hidden)
+            }
+            Action::End => {
+                hidden.input_mut().handle(InputRequest::GoToEnd);
+                Mode::HiddenWifi(hidden)
+            }
+            _ => Mode::HiddenWifi(hidden),
+        }
+    }
+
+    fn dispatch_rename(
+        &mut self,
+        mut rename: Rename,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        match action {
+            Action::Escape => {
+                self.toast("Rename cancelled", ToastLevel::Info, now);
+                rename.cancel()
+            }
+            Action::Enter => {
+                if rename.name().trim().is_empty() {
+                    self.toast("Connection name cannot be empty", ToastLevel::Warning, now);
+                    return Mode::Rename(rename);
+                }
+                let (uuid, name, browse) = rename.into_parts();
+                commands.push(Command::Rename {
+                    uuid,
+                    name: name.clone(),
+                });
+                self.toast(
+                    format!("Renaming profile to {name}…"),
+                    ToastLevel::Info,
+                    now,
+                );
+                Mode::Browse(browse)
+            }
+            Action::Char(character) => {
+                rename
+                    .input_mut()
+                    .handle(InputRequest::InsertChar(character));
+                Mode::Rename(rename)
+            }
+            Action::Backspace => {
+                rename.input_mut().handle(InputRequest::DeletePrevChar);
+                Mode::Rename(rename)
+            }
+            Action::Delete => {
+                rename.input_mut().handle(InputRequest::DeleteNextChar);
+                Mode::Rename(rename)
+            }
+            Action::Left => {
+                rename.input_mut().handle(InputRequest::GoToPrevChar);
+                Mode::Rename(rename)
+            }
+            Action::Right => {
+                rename.input_mut().handle(InputRequest::GoToNextChar);
+                Mode::Rename(rename)
+            }
+            Action::Home => {
+                rename.input_mut().handle(InputRequest::GoToStart);
+                Mode::Rename(rename)
+            }
+            Action::End => {
+                rename.input_mut().handle(InputRequest::GoToEnd);
+                Mode::Rename(rename)
+            }
+            _ => Mode::Rename(rename),
+        }
+    }
+
+    fn default_wifi_interface(&self) -> Option<String> {
+        self.data
+            .devices
+            .iter()
+            .find(|device| device.kind == DeviceKind::Wifi && device.state.is_connected())
+            .or_else(|| {
+                self.data
+                    .devices
+                    .iter()
+                    .find(|device| device.kind == DeviceKind::Wifi)
+            })
+            .map(|device| device.interface.clone())
+            .or_else(|| {
+                self.data
+                    .networks
+                    .first()
+                    .map(|network| network.interface.clone())
+            })
+    }
+
+    /// Start activating `target`, prompting first when it needs a secret.
+    fn start_target(&mut self, target: Target, now: Instant, commands: &mut Vec<Command>) -> Mode {
+        let attempt = self.next_attempt();
+        if target.needs_password() {
+            return Mode::Connect(ConnectFlow::NeedPassword(Flow::prompt(target, attempt)));
+        }
+
+        let name = target.label();
+        commands.push(Command::Activate {
+            attempt,
+            target: target.clone(),
+            secret: None,
+        });
+        self.toast(format!("Connecting to {name}…"), ToastLevel::Info, now);
+        Mode::Connect(ConnectFlow::InFlight(Flow::start(target, attempt)))
+    }
+
     fn begin_connect(&mut self, browse: Browse, now: Instant, commands: &mut Vec<Command>) -> Mode {
         let Some(target) = self.selected_target() else {
             self.toast(
@@ -698,19 +879,7 @@ impl App {
             return Mode::Browse(browse);
         }
 
-        let attempt = self.next_attempt();
-        if target.needs_password() {
-            return Mode::Connect(ConnectFlow::NeedPassword(Flow::prompt(target, attempt)));
-        }
-
-        let name = target.label();
-        commands.push(Command::Activate {
-            attempt,
-            target: target.clone(),
-            secret: None,
-        });
-        self.toast(format!("Connecting to {name}…"), ToastLevel::Info, now);
-        Mode::Connect(ConnectFlow::InFlight(Flow::start(target, attempt)))
+        self.start_target(target, now, commands)
     }
 
     /// Filter text currently in effect (live while the filter overlay is open).
@@ -870,6 +1039,7 @@ impl App {
                     ssid: network.ssid.clone(),
                     security: network.security,
                     interface: Some(network.interface.clone()),
+                    hidden: false,
                 })
             }
             Tab::Ethernet => {
@@ -908,6 +1078,7 @@ impl App {
                             ssid: network.ssid.clone(),
                             security: network.security,
                             interface: Some(network.interface.clone()),
+                            hidden: false,
                         })
                     })
             }

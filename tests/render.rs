@@ -8,7 +8,7 @@ use insta::assert_snapshot;
 use nmru::{action::Action, app::App, theme::Theme, ui::Ui};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
-use common::{app, select_wifi};
+use common::{app, select_saved, select_wifi};
 
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 28;
@@ -76,6 +76,29 @@ fn password_modal() {
         dispatch(&mut app, Action::Char(character));
     }
     assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn hidden_wifi_modal() {
+    let mut app = app();
+    dispatch(&mut app, Action::HiddenWifi);
+    for character in "my-hidden".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    let rendered = render(&app, WIDTH, HEIGHT, false);
+    assert!(rendered.contains("Hidden Wi-Fi"));
+    assert!(rendered.contains("my-hidden"));
+    assert!(rendered.contains("Security: open"));
+}
+
+#[test]
+fn rename_modal() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    dispatch(&mut app, Action::Rename);
+    let rendered = render(&app, WIDTH, HEIGHT, false);
+    assert!(rendered.contains("Rename saved profile"));
+    assert!(rendered.contains("office"));
 }
 
 #[test]

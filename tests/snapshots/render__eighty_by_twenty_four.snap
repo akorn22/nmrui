@@ -25,4 +25,4 @@ expression: "render(&app, 80, 24, false)"
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ? help   ⏎ connect   d disconnect   x forget   a autoconnect   w wi-fi   r resc
+ ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R rename   H hid

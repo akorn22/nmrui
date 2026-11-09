@@ -9,6 +9,7 @@ use ratatui::{
 };
 
 use crate::app::App;
+use crate::nm::SecurityKind;
 use crate::state::connect::ConnectFlow;
 use crate::state::mode::{Details, Mode};
 use crate::theme::Theme;
@@ -32,6 +33,15 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
             draw_failed(frame, ui, area, flow.target().label(), flow.error());
         }
         Mode::ConfirmForget(confirm) => draw_confirm(frame, ui, area, confirm.name()),
+        Mode::HiddenWifi(hidden) => draw_hidden(
+            frame,
+            ui,
+            area,
+            hidden.ssid(),
+            hidden.cursor(),
+            hidden.security(),
+        ),
+        Mode::Rename(rename) => draw_rename(frame, ui, area, rename.name(), rename.cursor()),
         Mode::Details(details) => draw_details(frame, ui, area, details),
         Mode::Help(_) => draw_help(frame, ui, area),
     }
@@ -298,6 +308,134 @@ fn draw_confirm(frame: &mut Frame, ui: &Ui, area: Rect, name: &str) {
     );
 }
 
+fn draw_hidden(
+    frame: &mut Frame,
+    ui: &Ui,
+    area: Rect,
+    ssid: &str,
+    cursor: usize,
+    security: SecurityKind,
+) {
+    let theme = &ui.theme;
+    let rect = centered(area, 58.min(area.width.saturating_sub(4)), 10);
+    let block = modal_block(" Hidden Wi-Fi ".into(), theme.blue(), theme);
+    let inner = block.inner(rect);
+    draw_shadow_and_clear(frame, rect, theme);
+    frame.render_widget(block, rect);
+    if inner.height < 6 {
+        return;
+    }
+
+    let lines = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {} ", theme.icons.wifi),
+                Style::default().fg(theme.blue()),
+            ),
+            Span::styled("Network name (SSID)", Style::default().fg(theme.fg())),
+        ])),
+        lines[0],
+    );
+    frame.render_widget(
+        Paragraph::new(input_line(
+            ssid,
+            cursor,
+            lines[1].width as usize,
+            false,
+            "enter hidden SSID",
+            theme,
+        ))
+        .style(Style::default().bg(theme.surface())),
+        lines[1],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {} ", theme.icons.lock),
+                Style::default().fg(theme.yellow()),
+            ),
+            Span::styled(
+                format!("Security: {}", security.label()),
+                Style::default().fg(theme.fg()),
+            ),
+            Span::styled(
+                "   (Tab / Shift-Tab to change)",
+                Style::default().fg(theme.muted()),
+            ),
+        ])),
+        lines[2],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Enter connect    Tab change security    Esc cancel",
+            Style::default().fg(theme.muted()),
+        )))
+        .alignment(Alignment::Center),
+        lines[5],
+    );
+}
+
+fn draw_rename(frame: &mut Frame, ui: &Ui, area: Rect, name: &str, cursor: usize) {
+    let theme = &ui.theme;
+    let rect = centered(area, 56.min(area.width.saturating_sub(4)), 8);
+    let block = modal_block(" Rename saved profile ".into(), theme.cyan(), theme);
+    let inner = block.inner(rect);
+    draw_shadow_and_clear(frame, rect, theme);
+    frame.render_widget(block, rect);
+    if inner.height < 4 {
+        return;
+    }
+
+    let lines = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {} ", theme.icons.saved),
+                Style::default().fg(theme.cyan()),
+            ),
+            Span::styled("Connection name", Style::default().fg(theme.fg())),
+        ])),
+        lines[0],
+    );
+    frame.render_widget(
+        Paragraph::new(input_line(
+            name,
+            cursor,
+            lines[1].width as usize,
+            false,
+            "enter a new name",
+            theme,
+        ))
+        .style(Style::default().bg(theme.surface())),
+        lines[1],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Enter save    Esc cancel",
+            Style::default().fg(theme.muted()),
+        )))
+        .alignment(Alignment::Center),
+        lines[3],
+    );
+}
+
 fn draw_details(frame: &mut Frame, ui: &Ui, area: Rect, details: &Details) {
     let theme = &ui.theme;
     let width = (area.width * 3 / 5)
@@ -342,6 +480,8 @@ fn draw_help(frame: &mut Frame, ui: &Ui, area: Rect) {
         ("d", "disconnect"),
         ("x", "forget saved profile"),
         ("a", "toggle autoconnect"),
+        ("R", "rename saved profile"),
+        ("H", "join hidden Wi-Fi"),
         ("w", "toggle Wi-Fi radio"),
         ("r", "rescan (cooldown-aware)"),
         ("/", "filter current list"),

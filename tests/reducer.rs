@@ -439,3 +439,126 @@ fn tab_switch_clears_filter_and_clamps() {
     assert!(app.active_filter().is_none());
     assert_eq!(app.nav().tab(), nmru::state::nav::Tab::Saved);
 }
+
+#[test]
+fn devices_pane_selection_does_not_move_the_list() {
+    use nmru::state::nav::{Pane, Tab};
+
+    let mut app = app();
+    app.dispatch(Action::Move(1), now());
+    assert_eq!(app.nav().selected(Tab::Wifi, Pane::List), 1);
+
+    app.dispatch(Action::SwitchPane, now());
+    assert_eq!(app.nav().pane(), Pane::Devices);
+    app.dispatch(Action::Move(1), now());
+
+    // Moving through devices only changes the device selection; the main list
+    // keeps its own row, so it no longer scrolls in lockstep.
+    assert_eq!(app.nav().selected(Tab::Wifi, Pane::Devices), 1);
+    assert_eq!(app.nav().selected(Tab::Wifi, Pane::List), 1);
+}
+
+#[test]
+fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
+    use nmru::nm::SecurityKind;
+
+    let mut app = app();
+    let dispatch = app.dispatch(Action::HiddenWifi, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::HiddenWifi(_)));
+
+    for character in "secret-net".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    // Open -> WPA2 -> WPA3.
+    app.dispatch(Action::CycleSecurity(1), now());
+    app.dispatch(Action::CycleSecurity(1), now());
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::NeedPassword(_))
+    ));
+
+    for character in "hunter2!".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(matches!(
+                target,
+                Target::Wifi {
+                    ssid,
+                    security: SecurityKind::Wpa3,
+                    interface: Some(interface),
+                    hidden: true,
+                } if ssid == "secret-net" && interface == "wlan0"
+            ));
+            assert_eq!(
+                secret.as_ref().map(nmru::action::Secret::expose),
+                Some("hunter2!")
+            );
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn hidden_open_network_connects_without_a_password() {
+    let mut app = app();
+    app.dispatch(Action::HiddenWifi, now());
+    for character in "hidden-open".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(secret.is_none());
+            assert!(matches!(
+                target,
+                Target::Wifi {
+                    ssid,
+                    hidden: true,
+                    security: nmru::nm::SecurityKind::Open,
+                    ..
+                } if ssid == "hidden-open"
+            ));
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn rename_saved_profile_prefills_and_emits_command() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    let dispatch = app.dispatch(Action::Rename, now());
+    assert!(dispatch.commands.is_empty());
+
+    let Mode::Rename(rename) = app.mode() else {
+        panic!("expected rename overlay");
+    };
+    assert_eq!(rename.name(), "office");
+
+    for _ in 0.."office".len() {
+        app.dispatch(Action::Backspace, now());
+    }
+    for character in "work".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    match &dispatch.commands[0] {
+        Command::Rename { uuid, name } => {
+            assert_eq!(*uuid, OFFICE);
+            assert_eq!(name, "work");
+        }
+        _ => panic!("expected Rename"),
+    }
+}

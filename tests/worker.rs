@@ -98,6 +98,10 @@ impl NetworkBackend for FakeBackend {
         Ok(())
     }
 
+    async fn rename(&self, _uuid: uuid::Uuid, _name: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+
     async fn forget(&self, _target: &Target) -> Result<(), AppError> {
         Ok(())
     }
@@ -120,6 +124,7 @@ fn target() -> Target {
         ssid: "test".into(),
         security: SecurityKind::Wpa2,
         interface: Some("wlan0".into()),
+        hidden: false,
     }
 }
 

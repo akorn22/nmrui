@@ -4,9 +4,10 @@
 //! "filter open while typing a password" unrepresentable.
 
 use tui_input::Input;
+use uuid::Uuid;
 
 use crate::action::Command;
-use crate::nm::Target;
+use crate::nm::{SecurityKind, Target};
 use crate::state::connect::ConnectFlow;
 
 /// The normal browsing state. A filter may persist after its overlay closes.
@@ -144,6 +145,111 @@ impl ConfirmForget {
     }
 }
 
+/// Overlay for joining a Wi-Fi network that does not broadcast its SSID.
+#[derive(Debug)]
+pub struct HiddenWifi {
+    input: Input,
+    security: SecurityKind,
+    return_to: Browse,
+}
+
+impl HiddenWifi {
+    #[must_use]
+    pub fn new(return_to: Browse) -> Self {
+        Self {
+            input: Input::default(),
+            security: SecurityKind::Open,
+            return_to,
+        }
+    }
+
+    #[must_use]
+    pub fn ssid(&self) -> &str {
+        self.input.value()
+    }
+
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        self.input.cursor()
+    }
+
+    #[must_use]
+    pub fn security(&self) -> SecurityKind {
+        self.security
+    }
+
+    pub fn cycle_security(&mut self, delta: i32) {
+        self.security = self.security.cycle(delta);
+    }
+
+    pub fn input_mut(&mut self) -> &mut Input {
+        &mut self.input
+    }
+
+    #[must_use]
+    pub fn cancel(self) -> Mode {
+        Mode::Browse(self.return_to)
+    }
+
+    /// Consume the overlay into its SSID, security choice, and browse state.
+    #[must_use]
+    pub fn into_parts(self) -> (String, SecurityKind, Browse) {
+        (
+            self.input.value().trim().to_owned(),
+            self.security,
+            self.return_to,
+        )
+    }
+}
+
+/// Overlay for renaming a saved profile's `connection.id`.
+#[derive(Debug)]
+pub struct Rename {
+    uuid: Uuid,
+    input: Input,
+    return_to: Browse,
+}
+
+impl Rename {
+    #[must_use]
+    pub fn new(uuid: Uuid, name: impl Into<String>, return_to: Browse) -> Self {
+        Self {
+            uuid,
+            input: Input::new(name.into()),
+            return_to,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.input.value()
+    }
+
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        self.input.cursor()
+    }
+
+    pub fn input_mut(&mut self) -> &mut Input {
+        &mut self.input
+    }
+
+    #[must_use]
+    pub fn cancel(self) -> Mode {
+        Mode::Browse(self.return_to)
+    }
+
+    /// Consume the overlay into its target UUID, new name, and browse state.
+    #[must_use]
+    pub fn into_parts(self) -> (Uuid, String, Browse) {
+        (
+            self.uuid,
+            self.input.value().trim().to_owned(),
+            self.return_to,
+        )
+    }
+}
+
 /// A read-only details popup.
 #[derive(Debug)]
 pub struct Details {
@@ -203,6 +309,8 @@ pub enum Mode {
     Filter(Filter),
     Connect(ConnectFlow),
     ConfirmForget(ConfirmForget),
+    HiddenWifi(HiddenWifi),
+    Rename(Rename),
     Details(Details),
     Help(Help),
 }
@@ -218,6 +326,8 @@ impl Mode {
             Self::Connect(ConnectFlow::InFlight(_)) => "CONNECT",
             Self::Connect(ConnectFlow::Failed(_)) => "FAILED",
             Self::ConfirmForget(_) => "CONFIRM",
+            Self::HiddenWifi(_) => "HIDDEN",
+            Self::Rename(_) => "RENAME",
             Self::Details(_) => "DETAILS",
             Self::Help(_) => "HELP",
         }
@@ -228,7 +338,10 @@ impl Mode {
     pub fn is_text_input(&self) -> bool {
         matches!(
             self,
-            Self::Filter(_) | Self::Connect(ConnectFlow::NeedPassword(_))
+            Self::Filter(_)
+                | Self::Connect(ConnectFlow::NeedPassword(_))
+                | Self::HiddenWifi(_)
+                | Self::Rename(_)
         )
     }
 
@@ -240,6 +353,8 @@ impl Mode {
             Self::Filter(_) => None,
             Self::Connect(_) => None,
             Self::ConfirmForget(confirm) => confirm.return_to.filter(),
+            Self::HiddenWifi(hidden) => hidden.return_to.filter(),
+            Self::Rename(rename) => rename.return_to.filter(),
             Self::Details(details) => details.return_to.filter(),
             Self::Help(help) => help.return_to.filter(),
         }
