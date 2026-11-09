@@ -1,0 +1,356 @@
+//! Reducer and typestate transition tests.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use nmru::{
+    action::{Action, BackendEvent, Command, ControlFlow, Operation},
+    nm::{AppError, Target},
+    state::connect::{AttemptId, ConnectFlow},
+    state::mode::Mode,
+    state::scan::{SCAN_COOLDOWN, ScanState},
+};
+use pretty_assertions::assert_eq;
+
+use common::{HOME, OFFICE, app, select_saved, select_wifi};
+
+fn now() -> Instant {
+    Instant::now()
+}
+
+#[test]
+fn secured_unknown_wifi_prompts_for_password() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::NeedPassword(_))
+    ));
+}
+
+#[test]
+fn password_submit_moves_to_in_flight_and_sends_secret() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    assert_eq!(dispatch.commands.len(), 1);
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(matches!(
+                target,
+                Target::Wifi { ssid, .. } if ssid == "neighbours"
+            ));
+            assert_eq!(
+                secret.as_ref().map(nmru::action::Secret::expose),
+                Some("secret")
+            );
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn open_network_connects_without_password() {
+    let mut app = app();
+    select_wifi(&mut app, "Cafe_Free");
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    assert!(matches!(dispatch.commands[0], Command::Activate { .. }));
+}
+
+#[test]
+fn saved_network_activates_profile_instead_of_prompting() {
+    let mut app = app();
+    select_wifi(&mut app, "office");
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    match &dispatch.commands[0] {
+        Command::Activate { target, .. } => {
+            assert!(matches!(target, Target::Profile { uuid, .. } if *uuid == OFFICE));
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn enterprise_network_is_rejected_in_v1() {
+    let mut app = app();
+    select_wifi(&mut app, "Corp");
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert_eq!(app.toasts().len(), 1);
+}
+
+#[test]
+fn activation_success_returns_to_browse_and_refreshes() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+
+    let commands = app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Ok(()),
+        },
+        now(),
+    );
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::RefreshAll))
+    );
+    assert!(!app.toasts().is_empty());
+}
+
+#[test]
+fn stale_activation_result_is_dropped() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt + 100),
+            target,
+            result: Ok(()),
+        },
+        now(),
+    );
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+}
+
+#[test]
+fn auth_failure_can_retry_with_password() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "wrong".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::AuthFailed),
+        },
+        now(),
+    );
+    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
+
+    app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::NeedPassword(_))
+    ));
+}
+
+#[test]
+fn cancel_in_flight_emits_cancel_activation() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    match &dispatch.commands[0] {
+        Command::CancelActivation {
+            attempt: cancel_attempt,
+            target: cancel_target,
+        } => {
+            assert_eq!(cancel_attempt.get(), attempt);
+            assert_eq!(cancel_target, &target);
+        }
+        _ => panic!("expected CancelActivation"),
+    }
+}
+
+#[test]
+fn late_result_after_cancel_does_not_reopen_connect_modal() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    app.dispatch(Action::Escape, now());
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Ok(()),
+        },
+        now(),
+    );
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+}
+
+#[test]
+fn filter_is_live_and_persists_after_accept() {
+    let mut app = app();
+    app.dispatch(Action::Filter, now());
+    assert!(matches!(app.mode(), Mode::Filter(_)));
+    for character in "home".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    assert_eq!(app.visible_networks().len(), 1);
+    app.dispatch(Action::Enter, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert_eq!(app.active_filter(), Some("home"));
+    assert_eq!(app.visible_networks().len(), 1);
+}
+
+#[test]
+fn escape_clears_filter() {
+    let mut app = app();
+    app.dispatch(Action::Filter, now());
+    app.dispatch(Action::Char('h'), now());
+    app.dispatch(Action::Enter, now());
+    assert_eq!(app.active_filter(), Some("h"));
+    app.dispatch(Action::Escape, now());
+    assert_eq!(app.active_filter(), None);
+}
+
+#[test]
+fn forgetting_asks_for_confirmation_then_emits_forget() {
+    let mut app = app();
+    select_saved(&mut app, "home-5G");
+    app.dispatch(Action::Forget, now());
+    assert!(matches!(app.mode(), Mode::ConfirmForget(_)));
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    match &dispatch.commands[0] {
+        Command::Forget { target } => {
+            assert!(matches!(target, Target::Profile { uuid, .. } if *uuid == HOME));
+        }
+        _ => panic!("expected Forget"),
+    }
+}
+
+#[test]
+fn autoconnect_toggle_targets_saved_uuid() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    let dispatch = app.dispatch(Action::ToggleAutoconnect, now());
+    match &dispatch.commands[0] {
+        Command::ToggleAutoconnect { uuid, enabled } => {
+            assert_eq!(*uuid, OFFICE);
+            assert!(!*enabled);
+        }
+        _ => panic!("expected ToggleAutoconnect"),
+    }
+}
+
+#[test]
+fn scan_enters_cooldown_and_recovers() {
+    let mut app = app();
+    let dispatch = app.dispatch(Action::Rescan, now());
+    assert!(matches!(app.scan(), ScanState::InFlight { .. }));
+    assert!(matches!(dispatch.commands[0], Command::Scan));
+
+    app.handle_backend_event(
+        BackendEvent::OperationResult {
+            operation: Operation::Scan,
+            result: Ok(()),
+        },
+        now(),
+    );
+    assert!(matches!(app.scan(), ScanState::Cooldown { .. }));
+
+    let dispatch = app.dispatch(Action::Rescan, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(!app.toasts().is_empty());
+
+    app.tick(now() + SCAN_COOLDOWN + Duration::from_secs(1));
+    assert!(matches!(app.scan(), ScanState::Idle { .. }));
+
+    let dispatch = app.dispatch(Action::Rescan, now());
+    assert!(matches!(dispatch.commands[0], Command::Scan));
+}
+
+#[test]
+fn networks_sort_active_then_saved_then_signal() {
+    let app = app();
+    let order = app
+        .data()
+        .networks
+        .iter()
+        .map(|network| network.ssid.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        vec!["home-5G", "office", "Corp", "neighbours", "Cafe_Free"]
+    );
+}
+
+#[test]
+fn wifi_toggle_sends_opposite_state() {
+    let mut app = app();
+    let dispatch = app.dispatch(Action::ToggleWifi, now());
+    match &dispatch.commands[0] {
+        Command::ToggleWifi { enabled } => assert!(!*enabled),
+        _ => panic!("expected ToggleWifi"),
+    }
+}
+
+#[test]
+fn quit_is_a_returned_value() {
+    let mut app = app();
+    let dispatch = app.dispatch(Action::Quit, now());
+    assert_eq!(dispatch.control, ControlFlow::Quit);
+}
+
+#[test]
+fn tab_switch_clears_filter_and_clamps() {
+    let mut app = app();
+    app.dispatch(Action::Filter, now());
+    app.dispatch(Action::Char('h'), now());
+    app.dispatch(Action::Enter, now());
+    assert!(app.active_filter().is_some());
+    app.dispatch(Action::SetTab(3), now());
+    assert!(app.active_filter().is_none());
+    assert_eq!(app.nav().tab(), nmru::state::nav::Tab::Saved);
+}

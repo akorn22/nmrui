@@ -1,0 +1,1109 @@
+//! The application reducer: owns UI state and turns actions/events into
+//! commands for the NetworkManager worker.
+
+use std::time::{Duration, Instant};
+
+use crate::action::{Action, BackendEvent, Command, ControlFlow, Operation};
+use crate::config::Config;
+use crate::nm::{
+    AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
+    WifiNetwork,
+};
+use crate::state::connect::{AttemptId, ConnectFlow};
+use crate::state::data::NetworkData;
+use crate::state::mode::{Browse, ConfirmForget, Details, Filter, Help, Mode};
+use crate::state::nav::{Nav, Pane, Tab};
+use crate::state::scan::{SCAN_COOLDOWN, ScanState};
+use crate::ui::toasts::{ToastLevel, Toasts};
+use tui_input::InputRequest;
+
+/// Result of dispatching one action.
+pub struct Dispatch {
+    pub commands: Vec<Command>,
+    pub control: ControlFlow,
+}
+
+/// Top-level application state.
+pub struct App {
+    data: NetworkData,
+    nav: Nav,
+    mode: Mode,
+    scan: ScanState,
+    toasts: Toasts,
+    confirm_forget: bool,
+    scan_interval: Duration,
+    last_scan: Option<Instant>,
+    last_refresh: Instant,
+    next_attempt: u64,
+    started: bool,
+}
+
+impl App {
+    #[must_use]
+    pub fn new(config: &Config) -> Self {
+        let now = Instant::now();
+        Self {
+            data: NetworkData::default(),
+            nav: Nav::new(),
+            mode: Mode::default(),
+            scan: ScanState::Never,
+            toasts: Toasts::default(),
+            confirm_forget: config.behavior.confirm_forget,
+            scan_interval: config.scan_interval(),
+            last_scan: None,
+            last_refresh: now,
+            next_attempt: 0,
+            started: false,
+        }
+    }
+
+    /// Test/embedding constructor with preloaded data.
+    #[must_use]
+    pub fn with_data(data: NetworkData, config: &Config) -> Self {
+        let mut app = Self::new(config);
+        app.data = data;
+        app
+    }
+
+    #[must_use]
+    pub fn data(&self) -> &NetworkData {
+        &self.data
+    }
+
+    #[must_use]
+    pub fn nav(&self) -> &Nav {
+        &self.nav
+    }
+
+    #[must_use]
+    pub fn mode(&self) -> &Mode {
+        &self.mode
+    }
+
+    #[must_use]
+    pub fn scan(&self) -> ScanState {
+        self.scan
+    }
+
+    #[must_use]
+    pub fn toasts(&self) -> &Toasts {
+        &self.toasts
+    }
+
+    #[must_use]
+    pub fn last_scan(&self) -> Option<Instant> {
+        self.last_scan
+    }
+
+    #[must_use]
+    pub fn scan_label(&self, now: Instant) -> String {
+        self.scan.label(now, self.last_scan)
+    }
+
+    /// Startup command sent as soon as the worker is ready.
+    #[must_use]
+    pub fn startup_commands(&self) -> Vec<Command> {
+        vec![Command::RefreshAll]
+    }
+
+    /// Advance timers. Returns periodic refresh commands when due.
+    pub fn tick(&mut self, now: Instant) -> Vec<Command> {
+        self.toasts.tick(now);
+        if let ScanState::Cooldown { until } = self.scan
+            && now >= until
+        {
+            self.scan = ScanState::Idle {
+                last: self.last_scan.unwrap_or(now),
+            };
+        }
+
+        if now.duration_since(self.last_refresh) >= self.scan_interval {
+            self.last_refresh = now;
+            return vec![Command::RefreshAll];
+        }
+        Vec::new()
+    }
+
+    /// Apply a worker event. Returns follow-up commands.
+    pub fn handle_backend_event(&mut self, event: BackendEvent, now: Instant) -> Vec<Command> {
+        match event {
+            BackendEvent::Snapshot(snapshot) => self.apply_snapshot(*snapshot, now),
+            BackendEvent::ActivationResult {
+                attempt,
+                target,
+                result,
+            } => self.apply_activation_result(attempt, target, result, now),
+            BackendEvent::OperationResult { operation, result } => {
+                self.apply_operation_result(operation, result, now)
+            }
+        }
+    }
+
+    fn apply_snapshot(&mut self, snapshot: Snapshot, now: Instant) -> Vec<Command> {
+        let first = !self.started;
+        self.started = true;
+        let was_scanning = self.scan.is_in_flight();
+        self.data = NetworkData::from_snapshot(snapshot);
+        self.last_refresh = now;
+        self.clamp_selection();
+
+        if was_scanning {
+            self.last_scan = Some(self.scan.finish(now));
+        } else if first {
+            self.scan = ScanState::Idle { last: now };
+        }
+
+        if first && self.data.radios.wifi_enabled && self.scan.begin(now) {
+            return vec![Command::Scan];
+        }
+        Vec::new()
+    }
+
+    fn apply_activation_result(
+        &mut self,
+        attempt: AttemptId,
+        target: Target,
+        result: Result<(), AppError>,
+        now: Instant,
+    ) -> Vec<Command> {
+        let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
+        let Mode::Connect(flow) = mode else {
+            self.mode = mode;
+            tracing::debug!(
+                attempt = attempt.get(),
+                target = %target.label(),
+                "dropping activation result while not in connect mode"
+            );
+            return Vec::new();
+        };
+
+        if flow.attempt() != attempt {
+            tracing::debug!(
+                attempt = attempt.get(),
+                current = flow.attempt().get(),
+                "dropping stale activation result"
+            );
+            self.mode = Mode::Connect(flow);
+            return Vec::new();
+        }
+
+        match result {
+            Ok(()) => {
+                let name = flow.target().label();
+                self.mode = flow.succeed();
+                self.toast(format!("Connected to {name}"), ToastLevel::Success, now);
+                vec![Command::RefreshAll]
+            }
+            Err(error) => {
+                let name = flow.target().label();
+                let message = match &error {
+                    AppError::AuthFailed => {
+                        format!("Authentication failed for {name} — retry with the password")
+                    }
+                    other => format!("{name}: {other}"),
+                };
+                self.toast(message, ToastLevel::Error, now);
+                self.mode = Mode::Connect(flow.fail(error));
+                vec![Command::RefreshAll]
+            }
+        }
+    }
+
+    fn apply_operation_result(
+        &mut self,
+        operation: Operation,
+        result: Result<(), AppError>,
+        now: Instant,
+    ) -> Vec<Command> {
+        match operation {
+            Operation::Scan => match result {
+                Ok(()) => {
+                    if self.scan.is_in_flight() {
+                        self.last_scan = Some(self.scan.finish(now));
+                    }
+                }
+                Err(error) => {
+                    if let ScanState::InFlight { .. } = self.scan {
+                        self.scan = ScanState::Idle {
+                            last: self.last_scan.unwrap_or(now),
+                        };
+                    }
+                    if matches!(error, AppError::ScanTooSoon) {
+                        self.scan = ScanState::Cooldown {
+                            until: now + SCAN_COOLDOWN,
+                        };
+                    }
+                    self.toast(format!("Scan failed: {error}"), ToastLevel::Error, now);
+                }
+            },
+            Operation::Refresh => {
+                if let Err(error) = result {
+                    self.toast(
+                        format!("NetworkManager unavailable: {error}"),
+                        ToastLevel::Error,
+                        now,
+                    );
+                }
+            }
+            Operation::Disconnect => match result {
+                Ok(()) => self.toast("Disconnected", ToastLevel::Success, now),
+                Err(error) => self.toast(
+                    format!("Disconnect failed: {error}"),
+                    ToastLevel::Error,
+                    now,
+                ),
+            },
+            Operation::Forget => match result {
+                Ok(()) => self.toast("Profile removed", ToastLevel::Success, now),
+                Err(error) => self.toast(format!("Forget failed: {error}"), ToastLevel::Error, now),
+            },
+            Operation::ToggleWifi => match result {
+                Ok(()) => self.toast("Wi-Fi radio toggled", ToastLevel::Info, now),
+                Err(error) => self.toast(
+                    format!("Wi-Fi toggle failed: {error}"),
+                    ToastLevel::Error,
+                    now,
+                ),
+            },
+            Operation::ToggleAutoconnect => match result {
+                Ok(()) => self.toast("Autoconnect updated", ToastLevel::Success, now),
+                Err(error) => self.toast(
+                    format!("Autoconnect update failed: {error}"),
+                    ToastLevel::Error,
+                    now,
+                ),
+            },
+            Operation::Cancel => {
+                if let Err(error) = result {
+                    self.toast(
+                        format!("Cancel cleanup failed: {error}"),
+                        ToastLevel::Warning,
+                        now,
+                    );
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    fn toast(&mut self, text: impl Into<String>, level: ToastLevel, now: Instant) {
+        self.toasts.push(text, level, now);
+    }
+
+    fn next_attempt(&mut self) -> AttemptId {
+        self.next_attempt = self.next_attempt.wrapping_add(1);
+        AttemptId::new(self.next_attempt)
+    }
+
+    /// Dispatch a semantic action, replacing the mode in place.
+    pub fn dispatch(&mut self, action: Action, now: Instant) -> Dispatch {
+        if action == Action::Quit {
+            return Dispatch {
+                commands: Vec::new(),
+                control: ControlFlow::Quit,
+            };
+        }
+
+        let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
+        let mut commands = Vec::new();
+        let mode = match mode {
+            Mode::Browse(browse) => self.dispatch_browse(browse, action, now, &mut commands),
+            Mode::Filter(filter) => self.dispatch_filter(filter, action, now),
+            Mode::Connect(flow) => self.dispatch_connect(flow, action, now, &mut commands),
+            Mode::ConfirmForget(confirm) => {
+                self.dispatch_confirm(confirm, action, now, &mut commands)
+            }
+            Mode::Details(details) => match action {
+                Action::Escape => details.close(),
+                _ => Mode::Details(details),
+            },
+            Mode::Help(help) => match action {
+                Action::Escape => help.close(),
+                _ => Mode::Help(help),
+            },
+        };
+        self.mode = mode;
+        self.clamp_selection();
+        Dispatch {
+            commands,
+            control: ControlFlow::Continue,
+        }
+    }
+
+    fn dispatch_browse(
+        &mut self,
+        browse: Browse,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        let len = if self.nav.pane() == Pane::Devices {
+            self.visible_devices().len()
+        } else {
+            self.current_list_len()
+        };
+
+        match action {
+            Action::Move(delta) => self.nav.move_selection(delta, len),
+            Action::Top => self.nav.top(),
+            Action::Bottom => self.nav.bottom(len),
+            Action::HalfPage(direction) => self.nav.move_half_page(direction, len),
+            Action::SwitchPane => {
+                self.nav.switch_pane();
+                let len = if self.nav.pane() == Pane::Devices {
+                    self.visible_devices().len()
+                } else {
+                    self.current_list_len()
+                };
+                self.nav.clamp(len);
+            }
+            Action::SwitchTab(delta) => {
+                self.nav.switch_tab(delta);
+                self.clamp_selection();
+                return Mode::Browse(browse.clear_filter());
+            }
+            Action::SetTab(index) => {
+                self.nav.activate_tab(Tab::from_index(index));
+                self.clamp_selection();
+                return Mode::Browse(browse.clear_filter());
+            }
+            Action::Enter => {
+                if self.nav.pane() == Pane::Devices {
+                    if let Some(device) = self.selected_device() {
+                        let tab = match device.kind {
+                            DeviceKind::Wifi => Tab::Wifi,
+                            DeviceKind::Ethernet => Tab::Ethernet,
+                            DeviceKind::Vpn => Tab::Vpn,
+                            DeviceKind::Other => Tab::Saved,
+                        };
+                        self.nav.activate_tab(tab);
+                        self.clamp_selection();
+                    }
+                } else {
+                    return self.begin_connect(browse, now, commands);
+                }
+            }
+            Action::Disconnect => {
+                if let Some(target) = self.selected_disconnect_target() {
+                    let name = target.label();
+                    commands.push(Command::Disconnect { target });
+                    self.toast(format!("Disconnecting {name}…"), ToastLevel::Info, now);
+                } else {
+                    self.toast("Selected item is not connected", ToastLevel::Warning, now);
+                }
+            }
+            Action::Forget => {
+                if let Some((target, name)) = self.selected_forget_target() {
+                    if self.confirm_forget {
+                        return Mode::ConfirmForget(ConfirmForget::new(target, name, browse));
+                    }
+                    commands.push(Command::Forget { target });
+                    self.toast(format!("Forgetting {name}…"), ToastLevel::Info, now);
+                } else {
+                    self.toast(
+                        "Selected item is not a saved profile",
+                        ToastLevel::Warning,
+                        now,
+                    );
+                }
+            }
+            Action::ToggleAutoconnect => {
+                if let Some((uuid, enabled, name)) = self.selected_autoconnect_target() {
+                    commands.push(Command::ToggleAutoconnect {
+                        uuid,
+                        enabled: !enabled,
+                    });
+                    let state = if enabled { "off" } else { "on" };
+                    self.toast(
+                        format!("Autoconnect {state} for {name}…"),
+                        ToastLevel::Info,
+                        now,
+                    );
+                } else {
+                    self.toast(
+                        "Autoconnect is only available for saved profiles",
+                        ToastLevel::Warning,
+                        now,
+                    );
+                }
+            }
+            Action::ToggleWifi => {
+                let enabled = !self.data.radios.wifi_enabled;
+                commands.push(Command::ToggleWifi { enabled });
+                let state = if enabled { "on" } else { "off" };
+                self.toast(format!("Turning Wi-Fi {state}…"), ToastLevel::Info, now);
+            }
+            Action::Rescan => {
+                if !self.data.radios.wifi_enabled {
+                    self.toast("Wi-Fi is disabled", ToastLevel::Warning, now);
+                } else if self.scan.begin(now) {
+                    commands.push(Command::Scan);
+                } else {
+                    self.toast(
+                        "Scan is cooling down — wait a moment",
+                        ToastLevel::Warning,
+                        now,
+                    );
+                }
+            }
+            Action::Filter => return browse.open_filter(),
+            Action::Details => {
+                if let Some((title, rows)) = self.details_for_selection() {
+                    return Mode::Details(Details::new(title, rows, browse));
+                }
+                self.toast("Nothing selected", ToastLevel::Warning, now);
+            }
+            Action::Help => return Mode::Help(Help::new(browse)),
+            Action::Escape => return Mode::Browse(browse.clear_filter()),
+            _ => {}
+        }
+        Mode::Browse(browse)
+    }
+
+    fn dispatch_filter(&mut self, filter: Filter, action: Action, _now: Instant) -> Mode {
+        let mut filter = filter;
+        match action {
+            Action::Enter => {
+                let mode = filter.accept();
+                self.clamp_selection();
+                mode
+            }
+            Action::Escape => filter.cancel(),
+            Action::Char(character) => {
+                filter
+                    .input_mut()
+                    .handle(InputRequest::InsertChar(character));
+                self.clamp_selection();
+                Mode::Filter(filter)
+            }
+            Action::Backspace => {
+                filter.input_mut().handle(InputRequest::DeletePrevChar);
+                self.clamp_selection();
+                Mode::Filter(filter)
+            }
+            Action::Delete => {
+                filter.input_mut().handle(InputRequest::DeleteNextChar);
+                Mode::Filter(filter)
+            }
+            Action::Left => {
+                filter.input_mut().handle(InputRequest::GoToPrevChar);
+                Mode::Filter(filter)
+            }
+            Action::Right => {
+                filter.input_mut().handle(InputRequest::GoToNextChar);
+                Mode::Filter(filter)
+            }
+            Action::Home => {
+                filter.input_mut().handle(InputRequest::GoToStart);
+                Mode::Filter(filter)
+            }
+            Action::End => {
+                filter.input_mut().handle(InputRequest::GoToEnd);
+                Mode::Filter(filter)
+            }
+            _ => Mode::Filter(filter),
+        }
+    }
+
+    fn dispatch_connect(
+        &mut self,
+        flow: ConnectFlow,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        match flow {
+            ConnectFlow::NeedPassword(mut flow) => match action {
+                Action::Escape => {
+                    self.toast("Connection cancelled", ToastLevel::Info, now);
+                    Mode::Browse(Browse::new())
+                }
+                Action::Enter => {
+                    if flow.input_mut().is_some_and(|input| input.is_empty()) {
+                        self.toast("Password cannot be empty", ToastLevel::Warning, now);
+                        return Mode::Connect(ConnectFlow::NeedPassword(flow));
+                    }
+                    let (next, command) = match ConnectFlow::NeedPassword(flow).submit_password() {
+                        Ok(result) => result,
+                        Err(flow) => return Mode::Connect(*flow),
+                    };
+                    commands.push(command);
+                    Mode::Connect(next)
+                }
+                Action::Char(character) => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::InsertChar(character));
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                Action::Backspace => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::DeletePrevChar);
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                Action::Delete => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::DeleteNextChar);
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                Action::Left => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::GoToPrevChar);
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                Action::Right => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::GoToNextChar);
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                Action::Home => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::GoToStart);
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                Action::End => {
+                    if let Some(input) = flow.input_mut() {
+                        input.handle(InputRequest::GoToEnd);
+                    }
+                    Mode::Connect(ConnectFlow::NeedPassword(flow))
+                }
+                _ => Mode::Connect(ConnectFlow::NeedPassword(flow)),
+            },
+            ConnectFlow::InFlight(flow) => match action {
+                Action::Escape => {
+                    let attempt = flow.attempt();
+                    let target = flow.target().clone();
+                    commands.push(Command::CancelActivation { attempt, target });
+                    self.toast("Connection cancelled", ToastLevel::Info, now);
+                    Mode::Browse(Browse::new())
+                }
+                _ => Mode::Connect(ConnectFlow::InFlight(flow)),
+            },
+            ConnectFlow::Failed(flow) => match action {
+                Action::Escape => {
+                    self.toast("Connection closed", ToastLevel::Info, now);
+                    Mode::Browse(Browse::new())
+                }
+                Action::Enter => {
+                    let attempt = self.next_attempt();
+                    let (next, command) = ConnectFlow::Failed(flow).retry(attempt);
+                    if let Some(command) = command {
+                        commands.push(command);
+                    }
+                    Mode::Connect(next)
+                }
+                _ => Mode::Connect(ConnectFlow::Failed(flow)),
+            },
+        }
+    }
+
+    fn dispatch_confirm(
+        &mut self,
+        confirm: ConfirmForget,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        match action {
+            Action::Enter => {
+                let name = confirm.name().to_owned();
+                let (mode, command) = confirm.confirm();
+                commands.push(command);
+                self.toast(format!("Forgetting {name}…"), ToastLevel::Info, now);
+                mode
+            }
+            Action::Escape => confirm.cancel(),
+            _ => Mode::ConfirmForget(confirm),
+        }
+    }
+
+    fn begin_connect(&mut self, browse: Browse, now: Instant, commands: &mut Vec<Command>) -> Mode {
+        let Some(target) = self.selected_target() else {
+            self.toast(
+                "Nothing to connect — select a network or saved profile",
+                ToastLevel::Warning,
+                now,
+            );
+            return Mode::Browse(browse);
+        };
+
+        if self.selected_is_active() {
+            self.toast("Already connected", ToastLevel::Info, now);
+            return Mode::Browse(browse);
+        }
+
+        if let Target::Wifi { security, .. } = &target
+            && !security.is_supported()
+        {
+            self.toast(
+                format!("{} networks are not supported in v1", security.label()),
+                ToastLevel::Warning,
+                now,
+            );
+            return Mode::Browse(browse);
+        }
+
+        let attempt = self.next_attempt();
+        if let Target::Wifi { security, .. } = &target
+            && security.needs_password()
+        {
+            return Mode::Connect(ConnectFlow::need_password(target, attempt));
+        }
+
+        let name = target.label();
+        commands.push(Command::Activate {
+            attempt,
+            target: target.clone(),
+            secret: None,
+        });
+        self.toast(format!("Connecting to {name}…"), ToastLevel::Info, now);
+        Mode::Connect(ConnectFlow::in_flight(target, attempt))
+    }
+
+    /// Filter text currently in effect (live while the filter overlay is open).
+    #[must_use]
+    pub fn active_filter(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::Filter(filter) => {
+                let query = filter.query().trim();
+                (!query.is_empty()).then_some(query)
+            }
+            other => other.filter_query(),
+        }
+    }
+
+    fn matches_filter(&self, haystack: &str) -> bool {
+        match self.active_filter() {
+            Some(query) => haystack.to_lowercase().contains(&query.to_lowercase()),
+            None => true,
+        }
+    }
+
+    #[must_use]
+    pub fn visible_networks(&self) -> Vec<&WifiNetwork> {
+        self.data
+            .networks
+            .iter()
+            .filter(|network| {
+                self.matches_filter(&format!(
+                    "{} {} {}",
+                    network.ssid,
+                    network.security.label(),
+                    network.interface
+                ))
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn visible_ethernet(&self) -> Vec<&Device> {
+        self.data
+            .ethernet_devices()
+            .into_iter()
+            .filter(|device| {
+                self.matches_filter(&format!("{} {}", device.interface, device.state.label()))
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn visible_vpns(&self) -> Vec<&VpnProfile> {
+        self.data
+            .vpns
+            .iter()
+            .filter(|vpn| self.matches_filter(&format!("{} {}", vpn.id, vpn.provider)))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn visible_saved(&self) -> Vec<&SavedProfile> {
+        self.data
+            .saved
+            .iter()
+            .filter(|profile| {
+                self.matches_filter(&format!(
+                    "{} {} {}",
+                    profile.id,
+                    profile.kind.label(),
+                    profile.uuid
+                ))
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn visible_devices(&self) -> Vec<&Device> {
+        // The filter applies to the current tab's list, not the device sidebar.
+        self.data.devices.iter().collect()
+    }
+
+    /// Number of rows in the current tab's list after filtering.
+    #[must_use]
+    pub fn current_list_len(&self) -> usize {
+        match self.nav.tab() {
+            Tab::Wifi => self.visible_networks().len(),
+            Tab::Ethernet => self.visible_ethernet().len(),
+            Tab::Vpn => self.visible_vpns().len(),
+            Tab::Saved => self.visible_saved().len(),
+        }
+    }
+
+    /// Number of rows in the focused pane.
+    #[must_use]
+    pub fn current_pane_len(&self) -> usize {
+        match self.nav.pane() {
+            Pane::Devices => self.visible_devices().len(),
+            Pane::List => self.current_list_len(),
+        }
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.current_pane_len();
+        self.nav.clamp(len);
+    }
+
+    fn selected_device(&self) -> Option<&Device> {
+        self.visible_devices().get(self.nav.current()).copied()
+    }
+
+    fn selected_network(&self) -> Option<&WifiNetwork> {
+        self.visible_networks().get(self.nav.current()).copied()
+    }
+
+    fn selected_ethernet(&self) -> Option<&Device> {
+        self.visible_ethernet().get(self.nav.current()).copied()
+    }
+
+    fn selected_vpn(&self) -> Option<&VpnProfile> {
+        self.visible_vpns().get(self.nav.current()).copied()
+    }
+
+    fn selected_saved(&self) -> Option<&SavedProfile> {
+        self.visible_saved().get(self.nav.current()).copied()
+    }
+
+    fn selected_is_active(&self) -> bool {
+        if self.nav.pane() == Pane::Devices {
+            return self
+                .selected_device()
+                .is_some_and(|device| device.state.is_connected());
+        }
+        match self.nav.tab() {
+            Tab::Wifi => self
+                .selected_network()
+                .is_some_and(|network| network.active),
+            Tab::Ethernet => self
+                .selected_ethernet()
+                .is_some_and(|device| device.state.is_connected()),
+            Tab::Vpn => self.selected_vpn().is_some_and(|vpn| vpn.active),
+            Tab::Saved => self.selected_saved().is_some_and(|profile| profile.active),
+        }
+    }
+
+    fn selected_target(&self) -> Option<Target> {
+        if self.nav.pane() == Pane::Devices {
+            return self.selected_device().and_then(device_target);
+        }
+        match self.nav.tab() {
+            Tab::Wifi => {
+                let network = self.selected_network()?;
+                if let Some(profile) = self
+                    .data
+                    .saved_wifi_profile(&network.ssid, Some(&network.interface))
+                {
+                    return Some(profile.target());
+                }
+                Some(Target::Wifi {
+                    ssid: network.ssid.clone(),
+                    security: network.security,
+                    save: true,
+                    interface: Some(network.interface.clone()),
+                })
+            }
+            Tab::Ethernet => {
+                let device = self.selected_ethernet()?;
+                self.data
+                    .saved_ethernet_profile(&device.interface)
+                    .map(SavedProfile::target)
+            }
+            Tab::Vpn => self.selected_vpn().map(VpnProfile::target),
+            Tab::Saved => self.selected_saved().map(SavedProfile::target),
+        }
+    }
+
+    fn selected_disconnect_target(&self) -> Option<Target> {
+        if self.nav.pane() == Pane::Devices {
+            let device = self.selected_device()?;
+            if !device.state.is_connected() {
+                return None;
+            }
+            return device.active_uuid.map(|uuid| Target::Profile {
+                uuid,
+                interface: Some(device.interface.clone()),
+            });
+        }
+        match self.nav.tab() {
+            Tab::Wifi => {
+                let network = self.selected_network()?;
+                if !network.active {
+                    return None;
+                }
+                self.data
+                    .saved_wifi_profile(&network.ssid, Some(&network.interface))
+                    .map(SavedProfile::target)
+                    .or_else(|| {
+                        Some(Target::Wifi {
+                            ssid: network.ssid.clone(),
+                            security: network.security,
+                            save: true,
+                            interface: Some(network.interface.clone()),
+                        })
+                    })
+            }
+            Tab::Ethernet => {
+                let device = self.selected_ethernet()?;
+                if !device.state.is_connected() {
+                    return None;
+                }
+                device
+                    .active_uuid
+                    .map(|uuid| Target::Profile {
+                        uuid,
+                        interface: Some(device.interface.clone()),
+                    })
+                    .or_else(|| {
+                        self.data
+                            .saved_ethernet_profile(&device.interface)
+                            .map(SavedProfile::target)
+                    })
+            }
+            Tab::Vpn => {
+                let vpn = self.selected_vpn()?;
+                vpn.active.then(|| vpn.target())
+            }
+            Tab::Saved => {
+                let profile = self.selected_saved()?;
+                profile.active.then(|| profile.target())
+            }
+        }
+    }
+
+    fn selected_forget_target(&self) -> Option<(Target, String)> {
+        if self.nav.pane() == Pane::Devices {
+            let device = self.selected_device()?;
+            let profile = self.data.saved_ethernet_profile(&device.interface)?;
+            return Some((profile.target(), profile.id.clone()));
+        }
+        match self.nav.tab() {
+            Tab::Wifi => {
+                let network = self.selected_network()?;
+                let profile = self
+                    .data
+                    .saved_wifi_profile(&network.ssid, Some(&network.interface))?;
+                Some((profile.target(), profile.id.clone()))
+            }
+            Tab::Ethernet => {
+                let device = self.selected_ethernet()?;
+                let profile = self.data.saved_ethernet_profile(&device.interface)?;
+                Some((profile.target(), profile.id.clone()))
+            }
+            Tab::Vpn => {
+                let vpn = self.selected_vpn()?;
+                Some((vpn.target(), vpn.id.clone()))
+            }
+            Tab::Saved => {
+                let profile = self.selected_saved()?;
+                Some((profile.target(), profile.id.clone()))
+            }
+        }
+    }
+
+    fn selected_autoconnect_target(&self) -> Option<(uuid::Uuid, bool, String)> {
+        if self.nav.pane() == Pane::Devices {
+            return None;
+        }
+        match self.nav.tab() {
+            Tab::Wifi => {
+                let network = self.selected_network()?;
+                let profile = self
+                    .data
+                    .saved_wifi_profile(&network.ssid, Some(&network.interface))?;
+                Some((profile.uuid, profile.autoconnect, profile.id.clone()))
+            }
+            Tab::Ethernet => {
+                let device = self.selected_ethernet()?;
+                let profile = self.data.saved_ethernet_profile(&device.interface)?;
+                Some((profile.uuid, profile.autoconnect, profile.id.clone()))
+            }
+            Tab::Vpn => {
+                let vpn = self.selected_vpn()?;
+                let profile = self.data.find_saved_uuid(vpn.uuid)?;
+                Some((profile.uuid, profile.autoconnect, profile.id.clone()))
+            }
+            Tab::Saved => {
+                let profile = self.selected_saved()?;
+                Some((profile.uuid, profile.autoconnect, profile.id.clone()))
+            }
+        }
+    }
+
+    fn details_for_selection(&self) -> Option<(String, Vec<(String, String)>)> {
+        if self.nav.pane() == Pane::Devices {
+            let device = self.selected_device()?;
+            return Some((device.interface.clone(), device_details(device)));
+        }
+        match self.nav.tab() {
+            Tab::Wifi => {
+                let network = self.selected_network()?;
+                Some((network.ssid.clone(), network_details(network)))
+            }
+            Tab::Ethernet => {
+                let device = self.selected_ethernet()?;
+                Some((device.interface.clone(), device_details(device)))
+            }
+            Tab::Vpn => {
+                let vpn = self.selected_vpn()?;
+                Some((vpn.id.clone(), vpn_details(vpn)))
+            }
+            Tab::Saved => {
+                let profile = self.selected_saved()?;
+                Some((profile.id.clone(), saved_details(profile)))
+            }
+        }
+    }
+}
+
+fn device_target(device: &Device) -> Option<Target> {
+    match device.kind {
+        DeviceKind::Wifi => device.active_uuid.map(|uuid| Target::Profile {
+            uuid,
+            interface: Some(device.interface.clone()),
+        }),
+        DeviceKind::Ethernet => device.active_uuid.map(|uuid| Target::Profile {
+            uuid,
+            interface: Some(device.interface.clone()),
+        }),
+        DeviceKind::Vpn => None,
+        DeviceKind::Other => None,
+    }
+}
+
+fn device_details(device: &Device) -> Vec<(String, String)> {
+    vec![
+        ("Interface".into(), device.interface.clone()),
+        ("Type".into(), format!("{:?}", device.kind)),
+        ("State".into(), device.state.label().into()),
+        (
+            "IPv4".into(),
+            device.ip4.clone().unwrap_or_else(|| "—".into()),
+        ),
+        (
+            "IPv6".into(),
+            device.ip6.clone().unwrap_or_else(|| "—".into()),
+        ),
+        (
+            "Speed".into(),
+            device
+                .speed_mbps
+                .map_or_else(|| "—".into(), |speed| format!("{speed} Mbps")),
+        ),
+        (
+            "Autoconnect".into(),
+            device
+                .autoconnect
+                .map_or_else(|| "—".into(), |value| on_off(value).into()),
+        ),
+        (
+            "Connection".into(),
+            device
+                .active_connection
+                .clone()
+                .unwrap_or_else(|| "—".into()),
+        ),
+        (
+            "MAC".into(),
+            device.mac.clone().unwrap_or_else(|| "—".into()),
+        ),
+    ]
+}
+
+fn network_details(network: &WifiNetwork) -> Vec<(String, String)> {
+    vec![
+        ("SSID".into(), network.ssid.clone()),
+        ("Interface".into(), network.interface.clone()),
+        ("Security".into(), network.security.label().into()),
+        ("Band".into(), network.band().into()),
+        (
+            "Frequency".into(),
+            network
+                .frequency_mhz
+                .map_or_else(|| "—".into(), |freq| format!("{freq} MHz")),
+        ),
+        ("Signal".into(), format!("{}%", network.signal)),
+        (
+            "BSSID".into(),
+            network.bssid.clone().unwrap_or_else(|| "—".into()),
+        ),
+        (
+            "State".into(),
+            match (network.active, network.saved) {
+                (true, _) => "connected",
+                (false, true) => "saved",
+                _ => "available",
+            }
+            .into(),
+        ),
+    ]
+}
+
+fn vpn_details(vpn: &VpnProfile) -> Vec<(String, String)> {
+    vec![
+        ("Name".into(), vpn.id.clone()),
+        ("UUID".into(), vpn.uuid.to_string()),
+        ("Provider".into(), vpn.provider.clone()),
+        ("State".into(), on_off_active(vpn.active).into()),
+        (
+            "Interface".into(),
+            vpn.interface.clone().unwrap_or_else(|| "—".into()),
+        ),
+    ]
+}
+
+fn saved_details(profile: &SavedProfile) -> Vec<(String, String)> {
+    let kind = match &profile.kind {
+        SavedKind::Wifi { ssid } => format!("Wi-Fi ({ssid})"),
+        other => other.label(),
+    };
+    vec![
+        ("Name".into(), profile.id.clone()),
+        ("UUID".into(), profile.uuid.to_string()),
+        ("Type".into(), kind),
+        ("Autoconnect".into(), on_off(profile.autoconnect).into()),
+        ("State".into(), on_off_active(profile.active).into()),
+        (
+            "Interface".into(),
+            profile.interface.clone().unwrap_or_else(|| "—".into()),
+        ),
+        (
+            "Last used".into(),
+            if profile.timestamp_unix == 0 {
+                "never".into()
+            } else {
+                profile.timestamp_unix.to_string()
+            },
+        ),
+    ]
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn on_off_active(value: bool) -> &'static str {
+    if value { "connected" } else { "inactive" }
+}

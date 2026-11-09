@@ -1,0 +1,226 @@
+//! Sequential NetworkManager worker.
+//!
+//! The worker owns the backend, serializes control operations, coalesces
+//! monitor nudges, and runs each activation in an abortable child task.
+
+use std::{sync::Arc, time::Duration};
+
+use futures::StreamExt;
+use tokio::{sync::mpsc, task::JoinHandle};
+
+use crate::action::{BackendEvent, Command, Operation, Secret};
+use crate::nm::{AppError, NetworkBackend};
+
+const NUDGE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// Run the worker until the command channel closes.
+pub async fn run<B: NetworkBackend>(
+    backend: Arc<B>,
+    mut command_rx: mpsc::Receiver<Command>,
+    event_tx: mpsc::Sender<BackendEvent>,
+) {
+    let (nudge_tx, mut nudge_rx) = mpsc::unbounded_channel();
+    spawn_monitor(Arc::clone(&backend), nudge_tx);
+
+    let mut current: Option<(crate::state::connect::AttemptId, JoinHandle<()>)> = None;
+
+    loop {
+        tokio::select! {
+            command = command_rx.recv() => {
+                let Some(command) = command else { break };
+                handle_command(command, &backend, &event_tx, &mut current).await;
+            }
+            nudge = nudge_rx.recv() => {
+                if nudge.is_none() {
+                    // Monitor task ended; keep serving commands.
+                    continue;
+                }
+                tokio::time::sleep(NUDGE_DEBOUNCE).await;
+                while nudge_rx.try_recv().is_ok() {}
+                refresh(&backend, &event_tx).await;
+            }
+        }
+    }
+
+    if let Some((_, handle)) = current.take() {
+        handle.abort();
+        let _ = handle.await;
+    }
+}
+
+async fn handle_command<B: NetworkBackend>(
+    command: Command,
+    backend: &Arc<B>,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    current: &mut Option<(crate::state::connect::AttemptId, JoinHandle<()>)>,
+) {
+    match command {
+        Command::RefreshAll => refresh(backend, event_tx).await,
+        Command::Scan => {
+            let result = backend.scan().await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::Scan,
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
+        Command::Activate {
+            attempt,
+            target,
+            secret,
+        } => {
+            if let Some((_, handle)) = current.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+            let backend = Arc::clone(backend);
+            let event_tx = event_tx.clone();
+            let handle = tokio::spawn(async move {
+                let result = backend
+                    .activate(&target, secret.as_ref().map(Secret::expose))
+                    .await;
+                let _ = event_tx
+                    .send(BackendEvent::ActivationResult {
+                        attempt,
+                        target,
+                        result,
+                    })
+                    .await;
+            });
+            *current = Some((attempt, handle));
+        }
+        Command::CancelActivation { attempt, target } => {
+            if let Some((current_attempt, handle)) = current.take() {
+                if current_attempt == attempt {
+                    handle.abort();
+                    let _ = handle.await;
+                } else {
+                    *current = Some((current_attempt, handle));
+                }
+            }
+            let result = backend.deactivate(&target).await;
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::Cancel,
+                    result,
+                },
+            )
+            .await;
+        }
+        Command::Disconnect { target } => {
+            let result = backend.deactivate(&target).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::Disconnect,
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
+        Command::ToggleWifi { enabled } => {
+            let result = backend.set_wifi_enabled(enabled).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::ToggleWifi,
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
+        Command::ToggleAutoconnect { uuid, enabled } => {
+            let result = backend.set_autoconnect(uuid, enabled).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::ToggleAutoconnect,
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
+        Command::Forget { target } => {
+            let result = backend.forget(&target).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::Forget,
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
+    }
+}
+
+async fn refresh<B: NetworkBackend>(backend: &Arc<B>, event_tx: &mpsc::Sender<BackendEvent>) {
+    match backend.snapshot().await {
+        Ok(snapshot) => {
+            send(event_tx, BackendEvent::Snapshot(Box::new(snapshot))).await;
+        }
+        Err(error) => {
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::Refresh,
+                    result: Err(error),
+                },
+            )
+            .await;
+        }
+    }
+}
+
+fn spawn_monitor<B: NetworkBackend>(backend: Arc<B>, nudge_tx: mpsc::UnboundedSender<()>) {
+    tokio::spawn(async move {
+        match backend.events().await {
+            Ok(mut stream) => {
+                while stream.next().await.is_some() {
+                    if nudge_tx.send(()).is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "cannot subscribe to NetworkManager events");
+            }
+        }
+    });
+}
+
+async fn send(event_tx: &mpsc::Sender<BackendEvent>, event: BackendEvent) {
+    if event_tx.send(event).await.is_err() {
+        tracing::debug!("UI event channel closed");
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync() {
+    fn assert_send<T: Send>() {}
+    assert_send::<AppError>();
+}

@@ -1,0 +1,203 @@
+//! Worker tests against a controllable fake backend.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::stream;
+use nmru::{
+    action::{BackendEvent, Command, Operation},
+    nm::worker,
+    nm::{AppError, BackendEvents, NetworkBackend, SecurityKind, Snapshot, Target},
+    state::connect::AttemptId,
+};
+use tokio::sync::mpsc;
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Fail,
+    Hang,
+}
+
+struct FakeBackend {
+    mode: Mode,
+    started: mpsc::UnboundedSender<()>,
+    deactivations: AtomicUsize,
+}
+
+impl FakeBackend {
+    fn new(mode: Mode) -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
+        let (started, started_rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(Self {
+            mode,
+            started,
+            deactivations: AtomicUsize::new(0),
+        });
+        (backend, started_rx)
+    }
+}
+
+impl NetworkBackend for FakeBackend {
+    async fn snapshot(&self) -> Result<Snapshot, AppError> {
+        Ok(Snapshot::default())
+    }
+
+    async fn scan(&self) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn activate(&self, _target: &Target, _secret: Option<&str>) -> Result<(), AppError> {
+        self.started.send(()).expect("test receiver");
+        match self.mode {
+            Mode::Fail => Err(AppError::AuthFailed),
+            Mode::Hang => std::future::pending().await,
+        }
+    }
+
+    async fn deactivate(&self, _target: &Target) -> Result<(), AppError> {
+        self.deactivations.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn set_wifi_enabled(&self, _enabled: bool) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn set_autoconnect(&self, _uuid: uuid::Uuid, _enabled: bool) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn forget(&self, _target: &Target) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn events(&self) -> Result<BackendEvents, AppError> {
+        Ok(Box::pin(stream::pending()))
+    }
+}
+
+fn target() -> Target {
+    Target::Wifi {
+        ssid: "test".into(),
+        security: SecurityKind::Wpa2,
+        save: true,
+        interface: Some("wlan0".into()),
+    }
+}
+
+struct Harness {
+    commands: mpsc::Sender<Command>,
+    events: mpsc::Receiver<BackendEvent>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+impl Harness {
+    fn start(backend: Arc<FakeBackend>) -> Self {
+        let (commands, command_rx) = mpsc::channel(8);
+        let (event_tx, events) = mpsc::channel(8);
+        let worker = tokio::spawn(worker::run(backend, command_rx, event_tx));
+        Self {
+            commands,
+            events,
+            worker,
+        }
+    }
+
+    async fn command(&self, command: Command) {
+        self.commands.send(command).await.expect("worker alive");
+    }
+
+    async fn event(&mut self) -> BackendEvent {
+        tokio::time::timeout(Duration::from_secs(5), self.events.recv())
+            .await
+            .expect("worker event timeout")
+            .expect("worker event")
+    }
+
+    async fn shutdown(self) {
+        drop(self.commands);
+        tokio::time::timeout(Duration::from_secs(5), self.worker)
+            .await
+            .expect("worker shutdown timeout")
+            .expect("worker task");
+    }
+}
+
+#[tokio::test]
+async fn activation_failure_round_trips_attempt_and_target() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+    let target = target();
+
+    harness
+        .command(Command::Activate {
+            attempt: AttemptId::new(7),
+            target: target.clone(),
+            secret: Some(nmru::action::Secret::new("wrong".into())),
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::ActivationResult {
+            attempt,
+            target: returned,
+            result,
+        } => {
+            assert_eq!(attempt.get(), 7);
+            assert_eq!(returned, target);
+            assert_eq!(result, Err(AppError::AuthFailed));
+        }
+        _ => panic!("expected ActivationResult"),
+    }
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_aborts_in_flight_activation_and_deactivates() {
+    let (backend, mut started) = FakeBackend::new(Mode::Hang);
+    let mut harness = Harness::start(Arc::clone(&backend));
+    let target = target();
+
+    harness
+        .command(Command::Activate {
+            attempt: AttemptId::new(1),
+            target: target.clone(),
+            secret: None,
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), started.recv())
+        .await
+        .expect("activation should start")
+        .expect("start signal");
+
+    harness
+        .command(Command::CancelActivation {
+            attempt: AttemptId::new(1),
+            target,
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert_eq!(operation, Operation::Cancel);
+            assert_eq!(result, Ok(()));
+        }
+        _ => panic!("expected cancel OperationResult"),
+    }
+
+    // The aborted child task must not report a late activation result.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), harness.events.recv())
+            .await
+            .is_err(),
+        "aborted activation leaked an event"
+    );
+    assert_eq!(backend.deactivations.load(Ordering::SeqCst), 1);
+
+    harness.shutdown().await;
+}

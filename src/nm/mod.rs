@@ -1,0 +1,462 @@
+//! Domain types and the backend abstraction used by the UI worker.
+
+pub mod nmrs_backend;
+pub mod worker;
+
+use std::{future::Future, pin::Pin};
+
+use futures::Stream;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Errors surfaced to the UI. They are intentionally small and human-readable:
+/// the UI only needs enough information to pick a toast or a retry path.
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
+pub enum AppError {
+    /// An unexpected NetworkManager / D-Bus error.
+    #[error("{0}")]
+    Backend(String),
+    /// Wrong Wi-Fi password or rejected credentials.
+    #[error("authentication failed")]
+    AuthFailed,
+    /// The requested network or profile does not exist.
+    #[error("not found")]
+    NotFound,
+    /// The operation took longer than NetworkManager's timeout.
+    #[error("operation timed out")]
+    Timeout,
+    /// Polkit denied the requested action.
+    #[error("permission denied — check your NetworkManager polkit policy")]
+    PermissionDenied,
+    /// NetworkManager refused a scan because one just happened.
+    #[error("scan requested too soon — wait a moment and try again")]
+    ScanTooSoon,
+    /// The operation was cancelled by the user.
+    #[error("cancelled")]
+    Cancelled,
+    /// A UI-facing message for unsupported or invalid operations.
+    #[error("{0}")]
+    Message(String),
+}
+
+impl From<nmrs::ConnectionError> for AppError {
+    fn from(error: nmrs::ConnectionError) -> Self {
+        let text = error.to_string();
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("not authorized")
+            || lower.contains("access denied")
+            || lower.contains("permission")
+            || lower.contains("polkit")
+        {
+            return Self::PermissionDenied;
+        }
+        if lower.contains("scanning not allowed")
+            || lower.contains("scan") && lower.contains("too soon")
+        {
+            return Self::ScanTooSoon;
+        }
+        match error {
+            nmrs::ConnectionError::AuthFailed => Self::AuthFailed,
+            nmrs::ConnectionError::NotFound => Self::NotFound,
+            nmrs::ConnectionError::NoSavedConnection
+            | nmrs::ConnectionError::SavedConnectionNotFound(_)
+            | nmrs::ConnectionError::VpnNotFound(_)
+            | nmrs::ConnectionError::NoVpnConnection => Self::NotFound,
+            nmrs::ConnectionError::Timeout | nmrs::ConnectionError::SupplicantTimeout => {
+                Self::Timeout
+            }
+            nmrs::ConnectionError::MissingPassword => {
+                Self::Message("a password is required for this network".into())
+            }
+            other => Self::Backend(other.to_string()),
+        }
+    }
+}
+
+/// The security style advertised by an access point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SecurityKind {
+    Open,
+    Wep,
+    Wpa2,
+    Wpa3,
+    Wpa2Wpa3,
+    Enterprise,
+    Owe,
+}
+
+impl SecurityKind {
+    /// Derive the closest user-facing security label from nmrs' capability flags.
+    #[must_use]
+    pub fn from_features(features: &nmrs::SecurityFeatures) -> Self {
+        if features.eap || features.eap_suite_b_192 {
+            Self::Enterprise
+        } else if features.sae && features.psk {
+            Self::Wpa2Wpa3
+        } else if features.sae {
+            Self::Wpa3
+        } else if features.psk {
+            Self::Wpa2
+        } else if features.owe || features.owe_transition_mode {
+            Self::Owe
+        } else if features.privacy || features.wep40 || features.wep104 {
+            Self::Wep
+        } else {
+            Self::Open
+        }
+    }
+
+    /// Short label used in list rows.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Wep => "WEP",
+            Self::Wpa2 => "WPA2",
+            Self::Wpa3 => "WPA3",
+            Self::Wpa2Wpa3 => "WPA2/3",
+            Self::Enterprise => "802.1X",
+            Self::Owe => "OWE",
+        }
+    }
+
+    /// Whether connecting may require a passphrase.
+    #[must_use]
+    pub fn needs_password(self) -> bool {
+        matches!(self, Self::Wpa2 | Self::Wpa3 | Self::Wpa2Wpa3)
+    }
+
+    /// Whether v1 can connect to this security type.
+    #[must_use]
+    pub fn is_supported(self) -> bool {
+        matches!(self, Self::Open | Self::Wpa2 | Self::Wpa3 | Self::Wpa2Wpa3)
+    }
+}
+
+/// A connection attempt target. Secrets are deliberately *not* part of a target:
+/// they travel separately to the worker and can be zeroized independently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Wifi {
+        ssid: String,
+        security: SecurityKind,
+        save: bool,
+        interface: Option<String>,
+    },
+    Profile {
+        uuid: Uuid,
+        interface: Option<String>,
+    },
+    Vpn {
+        uuid: Uuid,
+    },
+}
+
+impl Target {
+    /// Human-readable name used in toasts and modal titles.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Wifi { ssid, .. } => ssid.clone(),
+            Self::Profile { uuid, .. } => format!("profile {uuid}"),
+            Self::Vpn { uuid } => format!("VPN {uuid}"),
+        }
+    }
+}
+
+/// Coarse device classification used by the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    Wifi,
+    Ethernet,
+    Vpn,
+    Other,
+}
+
+/// A network device from NetworkManager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub interface: String,
+    pub kind: DeviceKind,
+    pub state: DeviceState,
+    pub ip4: Option<String>,
+    pub ip6: Option<String>,
+    pub speed_mbps: Option<u32>,
+    pub autoconnect: Option<bool>,
+    pub active_connection: Option<String>,
+    pub active_uuid: Option<Uuid>,
+    pub mac: Option<String>,
+}
+
+/// Device link state, simplified for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceState {
+    Unmanaged,
+    Unavailable,
+    Disconnected,
+    Connecting,
+    NeedAuth,
+    IpConfig,
+    Activated,
+    Disconnecting,
+    Failed,
+    Unknown,
+}
+
+impl DeviceState {
+    /// Short label for the sidebar.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Unmanaged => "unmanaged",
+            Self::Unavailable => "unavailable",
+            Self::Disconnected => "disconnected",
+            Self::Connecting => "connecting",
+            Self::NeedAuth => "needs auth",
+            Self::IpConfig => "ip config",
+            Self::Activated => "connected",
+            Self::Disconnecting => "disconnecting",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Whether the device is in a transitional state.
+    #[must_use]
+    pub fn is_transitional(&self) -> bool {
+        matches!(
+            self,
+            Self::Connecting | Self::NeedAuth | Self::IpConfig | Self::Disconnecting
+        )
+    }
+
+    /// Whether the device is currently connected.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Activated)
+    }
+}
+
+/// A visible Wi-Fi network, grouped by interface and SSID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub interface: String,
+    pub security: SecurityKind,
+    pub signal: u8,
+    pub frequency_mhz: Option<u32>,
+    pub active: bool,
+    pub saved: bool,
+    pub bssid: Option<String>,
+}
+
+impl WifiNetwork {
+    /// Human-readable band label.
+    #[must_use]
+    pub fn band(&self) -> &'static str {
+        match self.frequency_mhz {
+            Some(freq) if freq < 3_000 => "2.4G",
+            Some(freq) if freq < 6_000 => "5G",
+            Some(_) => "6G",
+            None => "—",
+        }
+    }
+}
+
+/// Type of a saved NetworkManager connection profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SavedKind {
+    Wifi { ssid: String },
+    Ethernet,
+    Vpn { provider: String },
+    Other { kind: String },
+}
+
+impl SavedKind {
+    /// Short type label for the saved list and details modal.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Wifi { .. } => "Wi-Fi".into(),
+            Self::Ethernet => "Ethernet".into(),
+            Self::Vpn { provider } => provider.clone(),
+            Self::Other { kind } => kind.clone(),
+        }
+    }
+
+    /// Whether the profile is a VPN.
+    #[must_use]
+    pub fn is_vpn(&self) -> bool {
+        matches!(self, Self::Vpn { .. })
+    }
+
+    /// Whether the profile is Wi-Fi.
+    #[must_use]
+    pub fn is_wifi(&self) -> bool {
+        matches!(self, Self::Wifi { .. })
+    }
+
+    /// Whether the profile is Ethernet.
+    #[must_use]
+    pub fn is_ethernet(&self) -> bool {
+        matches!(self, Self::Ethernet)
+    }
+}
+
+/// A saved NetworkManager connection profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedProfile {
+    pub uuid: Uuid,
+    pub id: String,
+    pub kind: SavedKind,
+    pub autoconnect: bool,
+    pub active: bool,
+    pub interface: Option<String>,
+    pub timestamp_unix: u64,
+}
+
+impl SavedProfile {
+    /// Target used to activate this profile.
+    #[must_use]
+    pub fn target(&self) -> Target {
+        if self.kind.is_vpn() {
+            Target::Vpn { uuid: self.uuid }
+        } else {
+            Target::Profile {
+                uuid: self.uuid,
+                interface: self.interface.clone(),
+            }
+        }
+    }
+}
+
+/// A saved VPN profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VpnProfile {
+    pub uuid: Uuid,
+    pub id: String,
+    pub provider: String,
+    pub active: bool,
+    pub interface: Option<String>,
+}
+
+impl VpnProfile {
+    /// Target used to activate this VPN.
+    #[must_use]
+    pub fn target(&self) -> Target {
+        Target::Vpn { uuid: self.uuid }
+    }
+}
+
+/// Radio state for the sidebar "Radios" section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Radios {
+    pub wifi_enabled: bool,
+    pub wifi_hardware_enabled: bool,
+    pub wifi_present: bool,
+    pub wwan_enabled: bool,
+    pub wwan_present: bool,
+}
+
+impl Default for Radios {
+    fn default() -> Self {
+        Self {
+            wifi_enabled: true,
+            wifi_hardware_enabled: true,
+            wifi_present: true,
+            wwan_enabled: false,
+            wwan_present: false,
+        }
+    }
+}
+
+/// NM connectivity state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Connectivity {
+    #[default]
+    Unknown,
+    None,
+    Portal,
+    Limited,
+    Full,
+}
+
+impl Connectivity {
+    /// Short statusline label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "checking",
+            Self::None => "offline",
+            Self::Portal => "captive portal",
+            Self::Limited => "limited",
+            Self::Full => "Internet",
+        }
+    }
+}
+
+/// Summary of the active network connection, used by the statusline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveLink {
+    pub name: String,
+    pub kind: DeviceKind,
+    pub interface: Option<String>,
+    pub ip4: Option<String>,
+    pub ip6: Option<String>,
+    pub speed_mbps: Option<u32>,
+    pub signal: Option<u8>,
+}
+
+/// A complete point-in-time view of NetworkManager state.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub devices: Vec<Device>,
+    pub networks: Vec<WifiNetwork>,
+    pub saved: Vec<SavedProfile>,
+    pub vpns: Vec<VpnProfile>,
+    pub radios: Radios,
+    pub connectivity: Connectivity,
+    pub active: Option<ActiveLink>,
+}
+
+/// Stream of "something changed, refresh" notifications from the backend.
+pub type BackendEvents = Pin<Box<dyn Stream<Item = ()> + Send>>;
+
+/// The abstraction the worker and tests talk to.
+///
+/// Every returned future is explicitly `Send` because the worker runs on Tokio's
+/// multi-threaded runtime and activation happens in a spawned child task.
+pub trait NetworkBackend: Send + Sync + 'static {
+    fn snapshot(&self) -> impl Future<Output = Result<Snapshot, AppError>> + Send + '_;
+
+    fn scan(&self) -> impl Future<Output = Result<(), AppError>> + Send + '_;
+
+    fn activate<'a>(
+        &'a self,
+        target: &'a Target,
+        secret: Option<&'a str>,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + 'a;
+
+    fn deactivate<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + 'a;
+
+    fn set_wifi_enabled(
+        &self,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
+
+    fn set_autoconnect(
+        &self,
+        uuid: Uuid,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
+
+    fn forget<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + 'a;
+
+    fn events(&self) -> impl Future<Output = Result<BackendEvents, AppError>> + Send + '_;
+}

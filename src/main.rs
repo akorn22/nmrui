@@ -1,0 +1,206 @@
+//! CLI, terminal lifecycle, logging, and the main event loop.
+
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use clap::Parser;
+use crossterm::{
+    event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind},
+    execute,
+};
+use futures::StreamExt;
+use nmru::{
+    action::{Action, Command, ControlFlow},
+    app::App,
+    cli::Cli,
+    config::Config,
+    keymap,
+    nm::{nmrs_backend::NmrsBackend, worker},
+    theme::Theme,
+    ui::Ui,
+};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::mpsc,
+    time::interval,
+};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> color_eyre::Result<()> {
+    color_eyre::install()?;
+    let cli = Cli::parse();
+
+    let (config, warnings) = Config::load(cli.config.as_deref());
+    let _log_guard = init_logging(cli.verbose);
+    for warning in warnings {
+        tracing::warn!("{warning}");
+    }
+
+    let ascii = cli.ascii || config.ascii_icons();
+    let theme_name = cli.theme.as_deref().unwrap_or(&config.ui.theme);
+    if theme_name != "tokyonight" {
+        tracing::warn!(theme = theme_name, "unknown theme, using tokyonight");
+    }
+    let theme = Theme::detect(ascii);
+
+    let backend = Arc::new(
+        NmrsBackend::new()
+            .await
+            .map_err(|error| color_eyre::eyre::eyre!("{error}"))?,
+    );
+
+    let (command_tx, command_rx) = mpsc::channel(64);
+    let (event_tx, mut event_rx) = mpsc::channel(64);
+    let worker_handle = tokio::spawn(worker::run(Arc::clone(&backend), command_rx, event_tx));
+
+    let mut app = App::new(&config);
+    let ui = Ui::new(theme);
+
+    let mouse = config.ui.mouse;
+    if mouse && let Err(error) = execute!(io::stdout(), EnableMouseCapture) {
+        tracing::warn!(%error, "cannot enable mouse capture");
+    }
+    let _terminal_guard = TerminalGuard { mouse };
+    let mut terminal = ratatui::init();
+    let mut input = EventStream::new();
+    let mut ticker = interval(Duration::from_millis(250));
+    ticker.tick().await;
+
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sighup = signal(SignalKind::hangup())?;
+    let mut sigint = signal(SignalKind::interrupt())?;
+
+    send_commands(&command_tx, app.startup_commands()).await;
+
+    let control = loop {
+        terminal.draw(|frame| ui.draw(frame, &app))?;
+
+        let control = tokio::select! {
+            event = input.next() => {
+                if let Some(Ok(event)) = event {
+                    match event {
+                        Event::Key(key) if key.kind == KeyEventKind::Press => {
+                            if let Some(action) = keymap::map_key(&key, app.mode())
+                                && dispatch(&mut app, &command_tx, action).await
+                                    == ControlFlow::Quit
+                            {
+                                break ControlFlow::Quit;
+                            }
+                        }
+                        Event::Mouse(mouse_event) => {
+                            use crossterm::event::MouseEventKind;
+                            let action = match mouse_event.kind {
+                                MouseEventKind::ScrollDown => Some(Action::Move(1)),
+                                MouseEventKind::ScrollUp => Some(Action::Move(-1)),
+                                _ => None,
+                            };
+                            if let Some(action) = action
+                                && dispatch(&mut app, &command_tx, action).await
+                                    == ControlFlow::Quit
+                            {
+                                break ControlFlow::Quit;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                ControlFlow::Continue
+            }
+            event = event_rx.recv() => {
+                if let Some(event) = event {
+                    let commands = app.handle_backend_event(event, Instant::now());
+                    send_commands(&command_tx, commands).await;
+                }
+                ControlFlow::Continue
+            }
+            _ = sigterm.recv() => break ControlFlow::Quit,
+            _ = sighup.recv() => break ControlFlow::Quit,
+            _ = sigint.recv() => break ControlFlow::Quit,
+            _ = ticker.tick() => {
+                let commands = app.tick(Instant::now());
+                send_commands(&command_tx, commands).await;
+                ControlFlow::Continue
+            }
+        };
+
+        if control == ControlFlow::Quit {
+            break ControlFlow::Quit;
+        }
+    };
+
+    tracing::info!(?control, "exiting");
+    worker_handle.abort();
+    drop(_terminal_guard);
+    Ok(())
+}
+
+async fn dispatch(
+    app: &mut App,
+    command_tx: &mpsc::Sender<Command>,
+    action: Action,
+) -> ControlFlow {
+    let dispatch = app.dispatch(action, Instant::now());
+    send_commands(command_tx, dispatch.commands).await;
+    dispatch.control
+}
+
+async fn send_commands(command_tx: &mpsc::Sender<Command>, commands: Vec<Command>) {
+    for command in commands {
+        if command_tx.send(command).await.is_err() {
+            tracing::debug!("worker command channel closed");
+            break;
+        }
+    }
+}
+
+fn init_logging(verbose: u8) -> Option<WorkerGuard> {
+    let filter = match verbose {
+        0 => EnvFilter::new("info"),
+        1 => EnvFilter::new("debug"),
+        _ => EnvFilter::new("trace"),
+    };
+
+    let Some(path) = nmru::config::log_path() else {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(io::sink)
+            .with_max_level(tracing::Level::WARN)
+            .try_init();
+        return None;
+    };
+    let parent = path.parent()?;
+    if let Err(error) = std::fs::create_dir_all(parent) {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(io::sink)
+            .with_max_level(tracing::Level::WARN)
+            .try_init();
+        tracing::warn!(%error, "cannot create log directory");
+        return None;
+    }
+
+    let (writer, guard) =
+        tracing_appender::non_blocking(tracing_appender::rolling::never(parent, "nmru.log"));
+    let _ = tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .try_init();
+    Some(guard)
+}
+
+struct TerminalGuard {
+    mouse: bool,
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if self.mouse {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
+        }
+        ratatui::restore();
+    }
+}

@@ -1,0 +1,493 @@
+//! Concrete [`NetworkBackend`] implementation on top of `nmrs`.
+
+use std::collections::HashMap;
+
+use futures::StreamExt;
+use uuid::Uuid;
+
+use super::{
+    ActiveLink, AppError, BackendEvents, Connectivity, Device, DeviceKind, DeviceState,
+    NetworkBackend, Radios, SavedKind, SavedProfile, SecurityKind, Snapshot, Target, VpnProfile,
+    WifiNetwork,
+};
+use nmrs::{ActiveConnection, ConnectByUuidConfig, ConnectionError, NetworkManager, SettingsPatch};
+
+/// NetworkManager backend backed by `nmrs` and the system D-Bus.
+pub struct NmrsBackend {
+    nm: NetworkManager,
+}
+
+impl NmrsBackend {
+    /// Connect to the system bus.
+    pub async fn new() -> Result<Self, AppError> {
+        let nm = NetworkManager::new().await.map_err(|error| {
+            AppError::Backend(format!("cannot connect to NetworkManager: {error}"))
+        })?;
+        Ok(Self { nm })
+    }
+}
+
+impl NetworkBackend for NmrsBackend {
+    async fn snapshot(&self) -> Result<Snapshot, AppError> {
+        let snapshot = self.nm.snapshot().await.map_err(AppError::from)?;
+
+        let active_uuids = snapshot
+            .active_connections
+            .iter()
+            .map(active_connection_uuid)
+            .collect::<Vec<_>>();
+
+        let mut interface_uuids = HashMap::new();
+        for connection in &snapshot.active_connections {
+            if let Some(interface) = active_connection_interface(connection) {
+                interface_uuids.insert(interface.to_owned(), active_connection_uuid(connection));
+            }
+        }
+
+        let mut networks = snapshot
+            .wifi_groups()
+            .into_iter()
+            .map(|group| WifiNetwork {
+                ssid: group.ssid,
+                interface: group.interface,
+                security: SecurityKind::from_features(&group.strongest.security),
+                signal: group.strongest.strength,
+                frequency_mhz: Some(group.strongest.frequency_mhz),
+                active: group.active,
+                saved: group.known,
+                bssid: Some(group.strongest.bssid),
+            })
+            .collect::<Vec<_>>();
+        networks.sort_by(|a, b| {
+            b.active
+                .cmp(&a.active)
+                .then_with(|| b.saved.cmp(&a.saved))
+                .then_with(|| b.signal.cmp(&a.signal))
+                .then_with(|| a.ssid.cmp(&b.ssid))
+        });
+
+        let mut saved = snapshot
+            .saved_connections
+            .iter()
+            .filter_map(|profile| {
+                let uuid = Uuid::parse_str(&profile.uuid).ok()?;
+                Some(SavedProfile {
+                    uuid,
+                    id: profile.id.clone(),
+                    kind: saved_kind(&profile.summary),
+                    autoconnect: profile.autoconnect,
+                    active: active_uuids.contains(&uuid),
+                    interface: profile.interface_name.clone(),
+                    timestamp_unix: profile.timestamp_unix,
+                })
+            })
+            .collect::<Vec<_>>();
+        saved.sort_by(|a, b| {
+            b.active
+                .cmp(&a.active)
+                .then_with(|| a.id.to_lowercase().cmp(&b.id.to_lowercase()))
+        });
+
+        let mut vpns = saved
+            .iter()
+            .filter_map(|profile| match &profile.kind {
+                SavedKind::Vpn { provider } => Some(VpnProfile {
+                    uuid: profile.uuid,
+                    id: profile.id.clone(),
+                    provider: provider.clone(),
+                    active: profile.active,
+                    interface: profile.interface.clone(),
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        vpns.sort_by(|a, b| {
+            b.active
+                .cmp(&a.active)
+                .then_with(|| a.id.to_lowercase().cmp(&b.id.to_lowercase()))
+        });
+
+        let mut devices = Vec::new();
+        for device in &snapshot.wifi_devices {
+            devices.push(Device {
+                interface: device.interface.clone(),
+                kind: DeviceKind::Wifi,
+                state: device_state(&device.state),
+                ip4: None,
+                ip6: None,
+                speed_mbps: None,
+                autoconnect: Some(device.autoconnect),
+                active_connection: device.active_ssid.clone(),
+                active_uuid: interface_uuids.get(&device.interface).copied(),
+                mac: Some(device.hw_address.clone()),
+            });
+        }
+        for device in &snapshot.wired_devices {
+            devices.push(Device {
+                interface: device.interface.clone(),
+                kind: DeviceKind::Ethernet,
+                state: device_state(&device.state),
+                ip4: device.ip4_address.clone(),
+                ip6: device.ip6_address.clone(),
+                speed_mbps: device.speed_mbps,
+                autoconnect: device.autoconnect,
+                active_connection: None,
+                active_uuid: interface_uuids.get(&device.interface).copied(),
+                mac: Some(device.identity.current_mac.clone()),
+            });
+        }
+        // Active address/speed fields are not always present on the device
+        // summary; take them from the active connection where possible.
+        for device in &mut devices {
+            if let Some(uuid) = device.active_uuid
+                && let Some(connection) = snapshot
+                    .active_connections
+                    .iter()
+                    .find(|c| active_connection_uuid(c) == uuid)
+            {
+                if device.ip4.is_none() {
+                    device.ip4 = active_connection_ip4(connection).map(str::to_owned);
+                }
+                if device.ip6.is_none() {
+                    device.ip6 = active_connection_ip6(connection).map(str::to_owned);
+                }
+                if device.speed_mbps.is_none() {
+                    device.speed_mbps = active_connection_speed(connection);
+                }
+                if device.active_connection.is_none() {
+                    device.active_connection =
+                        active_connection_name(connection).map(str::to_owned);
+                }
+            }
+        }
+
+        let radios = Radios {
+            wifi_enabled: snapshot.wifi.enabled,
+            wifi_hardware_enabled: snapshot.wifi.hardware_enabled,
+            wifi_present: snapshot.wifi.present,
+            wwan_enabled: snapshot.wwan.enabled,
+            wwan_present: snapshot.wwan.present,
+        };
+
+        let connectivity = match snapshot.connectivity.state {
+            nmrs::ConnectivityState::Unknown => Connectivity::Unknown,
+            nmrs::ConnectivityState::None => Connectivity::None,
+            nmrs::ConnectivityState::Portal => Connectivity::Portal,
+            nmrs::ConnectivityState::Limited => Connectivity::Limited,
+            nmrs::ConnectivityState::Full => Connectivity::Full,
+            _ => Connectivity::Unknown,
+        };
+
+        let active = snapshot
+            .active_connections
+            .iter()
+            .find(|connection| {
+                matches!(
+                    connection,
+                    ActiveConnection::Wifi(_) | ActiveConnection::Wired(_)
+                )
+            })
+            .or_else(|| snapshot.active_connections.first())
+            .map(active_link);
+
+        Ok(Snapshot {
+            devices,
+            networks,
+            saved,
+            vpns,
+            radios,
+            connectivity,
+            active,
+        })
+    }
+
+    async fn scan(&self) -> Result<(), AppError> {
+        self.nm.scan_networks(None).await.map_err(AppError::from)
+    }
+
+    async fn activate(&self, target: &Target, secret: Option<&str>) -> Result<(), AppError> {
+        match target {
+            Target::Wifi {
+                ssid,
+                security,
+                interface,
+                ..
+            } => {
+                let credentials = match security {
+                    SecurityKind::Open => nmrs::WifiSecurity::Open,
+                    SecurityKind::Wpa2 | SecurityKind::Wpa2Wpa3 => nmrs::WifiSecurity::WpaPsk {
+                        psk: required_secret(secret)?,
+                    },
+                    SecurityKind::Wpa3 => nmrs::WifiSecurity::Sae {
+                        psk: required_secret(secret)?,
+                    },
+                    SecurityKind::Enterprise => {
+                        return Err(AppError::Message(
+                            "802.1X / enterprise Wi-Fi is not supported in v1".into(),
+                        ));
+                    }
+                    SecurityKind::Wep => {
+                        return Err(AppError::Message(
+                            "WEP networks are not supported in v1".into(),
+                        ));
+                    }
+                    SecurityKind::Owe => {
+                        return Err(AppError::Message(
+                            "OWE networks are not supported in v1".into(),
+                        ));
+                    }
+                };
+                self.nm
+                    .connect(ssid, interface.as_deref(), credentials)
+                    .await
+                    .map_err(AppError::from)
+            }
+            Target::Profile { uuid, interface } => {
+                let uuid = uuid.to_string();
+                let mut config = ConnectByUuidConfig::default();
+                config.interface = interface.as_deref();
+                self.nm
+                    .connect_by_uuid(&uuid, config)
+                    .await
+                    .map_err(AppError::from)
+            }
+            Target::Vpn { uuid } => {
+                let uuid = uuid.to_string();
+                self.nm
+                    .connect_by_uuid(&uuid, ConnectByUuidConfig::default())
+                    .await
+                    .map_err(AppError::from)
+            }
+        }
+    }
+
+    async fn deactivate(&self, target: &Target) -> Result<(), AppError> {
+        match target {
+            Target::Wifi { interface, .. } => self
+                .nm
+                .disconnect(interface.as_deref())
+                .await
+                .map_err(AppError::from),
+            Target::Profile { uuid, .. } | Target::Vpn { uuid } => self
+                .nm
+                .disconnect_by_uuid(&uuid.to_string())
+                .await
+                .map_err(AppError::from),
+        }
+    }
+
+    async fn set_wifi_enabled(&self, enabled: bool) -> Result<(), AppError> {
+        self.nm
+            .set_wireless_enabled(enabled)
+            .await
+            .map_err(AppError::from)
+    }
+
+    async fn set_autoconnect(&self, uuid: Uuid, enabled: bool) -> Result<(), AppError> {
+        let mut patch = SettingsPatch::default();
+        patch.autoconnect = Some(enabled);
+        self.nm
+            .update_saved_connection(&uuid.to_string(), patch)
+            .await
+            .map_err(AppError::from)
+    }
+
+    async fn forget(&self, target: &Target) -> Result<(), AppError> {
+        match target {
+            Target::Wifi { ssid, .. } => self.nm.forget(ssid).await.map_err(AppError::from),
+            Target::Profile { uuid, .. } | Target::Vpn { uuid } => self
+                .nm
+                .delete_saved_connection(&uuid.to_string())
+                .await
+                .map_err(AppError::from),
+        }
+    }
+
+    async fn events(&self) -> Result<BackendEvents, AppError> {
+        let stream = self.nm.network_events().await.map_err(AppError::from)?;
+        Ok(Box::pin(stream.map(|event| {
+            if let Err(error) = event {
+                tracing::debug!(%error, "network event stream error");
+            }
+        })))
+    }
+}
+
+fn required_secret(secret: Option<&str>) -> Result<String, AppError> {
+    secret
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| AppError::Message("a password is required for this network".into()))
+}
+
+fn saved_kind(summary: &nmrs::SettingsSummary) -> SavedKind {
+    use nmrs::SettingsSummary;
+    match summary {
+        SettingsSummary::Wifi { ssid, .. } => SavedKind::Wifi { ssid: ssid.clone() },
+        SettingsSummary::Ethernet { .. } => SavedKind::Ethernet,
+        SettingsSummary::Vpn { service_type, .. } => SavedKind::Vpn {
+            provider: vpn_provider(service_type),
+        },
+        SettingsSummary::WireGuard { .. } => SavedKind::Vpn {
+            provider: "WireGuard".into(),
+        },
+        SettingsSummary::Bluetooth { .. } => SavedKind::Other {
+            kind: "Bluetooth".into(),
+        },
+        SettingsSummary::Gsm { .. } => SavedKind::Other {
+            kind: "Mobile".into(),
+        },
+        SettingsSummary::Cdma { .. } => SavedKind::Other {
+            kind: "Mobile".into(),
+        },
+        SettingsSummary::Other { .. } => SavedKind::Other {
+            kind: "Other".into(),
+        },
+        _ => SavedKind::Other {
+            kind: "Other".into(),
+        },
+    }
+}
+
+fn vpn_provider(service_type: &str) -> String {
+    if service_type.contains("openvpn") {
+        "OpenVPN".into()
+    } else if service_type.contains("wireguard") {
+        "WireGuard".into()
+    } else if service_type.is_empty() {
+        "VPN".into()
+    } else {
+        service_type.to_owned()
+    }
+}
+
+fn device_state(state: &nmrs::DeviceState) -> DeviceState {
+    match state {
+        nmrs::DeviceState::Unmanaged => DeviceState::Unmanaged,
+        nmrs::DeviceState::Unavailable => DeviceState::Unavailable,
+        nmrs::DeviceState::Disconnected => DeviceState::Disconnected,
+        nmrs::DeviceState::Prepare | nmrs::DeviceState::Config | nmrs::DeviceState::Secondaries => {
+            DeviceState::Connecting
+        }
+        nmrs::DeviceState::NeedAuth => DeviceState::NeedAuth,
+        nmrs::DeviceState::IpConfig | nmrs::DeviceState::IpCheck => DeviceState::IpConfig,
+        nmrs::DeviceState::Activated => DeviceState::Activated,
+        nmrs::DeviceState::Deactivating => DeviceState::Disconnecting,
+        nmrs::DeviceState::Failed => DeviceState::Failed,
+        _ => DeviceState::Unknown,
+    }
+}
+
+fn active_connection_uuid(connection: &ActiveConnection) -> Uuid {
+    let raw = match connection {
+        ActiveConnection::Wired(wired) => &wired.uuid,
+        ActiveConnection::Wifi(wifi) => &wifi.uuid,
+        ActiveConnection::Vpn(vpn) => &vpn.uuid,
+        ActiveConnection::Other(other) => &other.uuid,
+        _ => return Uuid::nil(),
+    };
+    Uuid::parse_str(raw).unwrap_or(Uuid::nil())
+}
+
+fn active_connection_name(connection: &ActiveConnection) -> Option<&str> {
+    match connection {
+        ActiveConnection::Wired(wired) => Some(wired.id.as_str()),
+        ActiveConnection::Wifi(wifi) => Some(wifi.ssid.as_str()),
+        ActiveConnection::Vpn(vpn) => Some(vpn.id.as_str()),
+        ActiveConnection::Other(other) => Some(other.id.as_str()),
+        _ => None,
+    }
+}
+
+fn active_connection_interface(connection: &ActiveConnection) -> Option<&str> {
+    match connection {
+        ActiveConnection::Wired(wired) => wired.interface.as_deref(),
+        ActiveConnection::Wifi(wifi) => wifi.interface.as_deref(),
+        ActiveConnection::Vpn(vpn) => vpn.interface.as_deref(),
+        ActiveConnection::Other(other) => other.interface.as_deref(),
+        _ => None,
+    }
+}
+
+fn active_connection_ip4(connection: &ActiveConnection) -> Option<&str> {
+    match connection {
+        ActiveConnection::Wired(wired) => wired.ip4_address.as_deref(),
+        ActiveConnection::Wifi(wifi) => wifi.ip4_address.as_deref(),
+        ActiveConnection::Vpn(vpn) => vpn.ip4_address.as_deref(),
+        ActiveConnection::Other(other) => other.ip4_address.as_deref(),
+        _ => None,
+    }
+}
+
+fn active_connection_ip6(connection: &ActiveConnection) -> Option<&str> {
+    match connection {
+        ActiveConnection::Wired(wired) => wired.ip6_address.as_deref(),
+        ActiveConnection::Wifi(wifi) => wifi.ip6_address.as_deref(),
+        ActiveConnection::Vpn(vpn) => vpn.ip6_address.as_deref(),
+        ActiveConnection::Other(other) => other.ip6_address.as_deref(),
+        _ => None,
+    }
+}
+
+fn active_connection_speed(connection: &ActiveConnection) -> Option<u32> {
+    match connection {
+        ActiveConnection::Wired(wired) => wired.speed_mbps,
+        _ => None,
+    }
+}
+
+fn active_link(connection: &ActiveConnection) -> ActiveLink {
+    match connection {
+        ActiveConnection::Wifi(wifi) => ActiveLink {
+            name: wifi.ssid.clone(),
+            kind: DeviceKind::Wifi,
+            interface: wifi.interface.clone(),
+            ip4: wifi.ip4_address.clone(),
+            ip6: wifi.ip6_address.clone(),
+            speed_mbps: None,
+            signal: wifi.strength,
+        },
+        ActiveConnection::Wired(wired) => ActiveLink {
+            name: wired.id.clone(),
+            kind: DeviceKind::Ethernet,
+            interface: wired.interface.clone(),
+            ip4: wired.ip4_address.clone(),
+            ip6: wired.ip6_address.clone(),
+            speed_mbps: wired.speed_mbps,
+            signal: None,
+        },
+        ActiveConnection::Vpn(vpn) => ActiveLink {
+            name: vpn.id.clone(),
+            kind: DeviceKind::Vpn,
+            interface: vpn.interface.clone(),
+            ip4: vpn.ip4_address.clone(),
+            ip6: vpn.ip6_address.clone(),
+            speed_mbps: None,
+            signal: None,
+        },
+        ActiveConnection::Other(other) => ActiveLink {
+            name: other.id.clone(),
+            kind: DeviceKind::Other,
+            interface: other.interface.clone(),
+            ip4: other.ip4_address.clone(),
+            ip6: other.ip6_address.clone(),
+            speed_mbps: None,
+            signal: None,
+        },
+        _ => ActiveLink {
+            name: "unknown".into(),
+            kind: DeviceKind::Other,
+            interface: None,
+            ip4: None,
+            ip6: None,
+            speed_mbps: None,
+            signal: None,
+        },
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_error_is_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ConnectionError>();
+}

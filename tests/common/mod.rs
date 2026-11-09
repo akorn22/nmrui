@@ -1,0 +1,236 @@
+//! Shared fixtures for reducer and render tests.
+
+use uuid::Uuid;
+
+use nmru::{
+    action::{Action, Command},
+    app::App,
+    config::Config,
+    nm::{
+        ActiveLink, Connectivity, Device, DeviceKind, DeviceState, Radios, SavedKind, SavedProfile,
+        Snapshot, Target, VpnProfile, WifiNetwork,
+    },
+    state::data::NetworkData,
+};
+
+pub const HOME: Uuid = Uuid::from_u128(1);
+pub const OFFICE: Uuid = Uuid::from_u128(2);
+pub const WIRED: Uuid = Uuid::from_u128(3);
+pub const VPN: Uuid = Uuid::from_u128(4);
+
+pub fn snapshot() -> Snapshot {
+    Snapshot {
+        devices: vec![
+            Device {
+                interface: "wlan0".into(),
+                kind: DeviceKind::Wifi,
+                state: DeviceState::Activated,
+                ip4: Some("192.168.1.42/24".into()),
+                ip6: None,
+                speed_mbps: None,
+                autoconnect: Some(true),
+                active_connection: Some("home-5G".into()),
+                active_uuid: Some(HOME),
+                mac: Some("aa:bb:cc:dd:ee:ff".into()),
+            },
+            Device {
+                interface: "eth0".into(),
+                kind: DeviceKind::Ethernet,
+                state: DeviceState::Disconnected,
+                ip4: None,
+                ip6: None,
+                speed_mbps: Some(1000),
+                autoconnect: Some(true),
+                active_connection: None,
+                active_uuid: None,
+                mac: Some("11:22:33:44:55:66".into()),
+            },
+        ],
+        networks: vec![
+            WifiNetwork {
+                ssid: "home-5G".into(),
+                interface: "wlan0".into(),
+                security: nmru::nm::SecurityKind::Wpa2,
+                signal: 92,
+                frequency_mhz: Some(5180),
+                active: true,
+                saved: true,
+                bssid: Some("aa:bb:cc:dd:ee:01".into()),
+            },
+            WifiNetwork {
+                ssid: "office".into(),
+                interface: "wlan0".into(),
+                security: nmru::nm::SecurityKind::Wpa3,
+                signal: 70,
+                frequency_mhz: Some(2437),
+                active: false,
+                saved: true,
+                bssid: Some("aa:bb:cc:dd:ee:02".into()),
+            },
+            WifiNetwork {
+                ssid: "neighbours".into(),
+                interface: "wlan0".into(),
+                security: nmru::nm::SecurityKind::Wpa2,
+                signal: 61,
+                frequency_mhz: Some(2437),
+                active: false,
+                saved: false,
+                bssid: Some("aa:bb:cc:dd:ee:03".into()),
+            },
+            WifiNetwork {
+                ssid: "Corp".into(),
+                interface: "wlan0".into(),
+                security: nmru::nm::SecurityKind::Enterprise,
+                signal: 80,
+                frequency_mhz: Some(5180),
+                active: false,
+                saved: false,
+                bssid: Some("aa:bb:cc:dd:ee:04".into()),
+            },
+            WifiNetwork {
+                ssid: "Cafe_Free".into(),
+                interface: "wlan0".into(),
+                security: nmru::nm::SecurityKind::Open,
+                signal: 34,
+                frequency_mhz: Some(2437),
+                active: false,
+                saved: false,
+                bssid: Some("aa:bb:cc:dd:ee:05".into()),
+            },
+        ],
+        saved: vec![
+            SavedProfile {
+                uuid: HOME,
+                id: "home-5G".into(),
+                kind: SavedKind::Wifi {
+                    ssid: "home-5G".into(),
+                },
+                autoconnect: true,
+                active: true,
+                interface: Some("wlan0".into()),
+                timestamp_unix: 1_700_000_000,
+            },
+            SavedProfile {
+                uuid: OFFICE,
+                id: "office".into(),
+                kind: SavedKind::Wifi {
+                    ssid: "office".into(),
+                },
+                autoconnect: true,
+                active: false,
+                interface: Some("wlan0".into()),
+                timestamp_unix: 1_700_000_100,
+            },
+            SavedProfile {
+                uuid: WIRED,
+                id: "Wired connection 1".into(),
+                kind: SavedKind::Ethernet,
+                autoconnect: false,
+                active: false,
+                interface: Some("eth0".into()),
+                timestamp_unix: 0,
+            },
+            SavedProfile {
+                uuid: VPN,
+                id: "wg-home".into(),
+                kind: SavedKind::Vpn {
+                    provider: "WireGuard".into(),
+                },
+                autoconnect: true,
+                active: false,
+                interface: Some("wg0".into()),
+                timestamp_unix: 1_700_000_200,
+            },
+        ],
+        vpns: vec![VpnProfile {
+            uuid: VPN,
+            id: "wg-home".into(),
+            provider: "WireGuard".into(),
+            active: false,
+            interface: Some("wg0".into()),
+        }],
+        radios: Radios {
+            wifi_enabled: true,
+            wifi_hardware_enabled: true,
+            wifi_present: true,
+            wwan_enabled: false,
+            wwan_present: false,
+        },
+        connectivity: Connectivity::Full,
+        active: Some(ActiveLink {
+            name: "home-5G".into(),
+            kind: DeviceKind::Wifi,
+            interface: Some("wlan0".into()),
+            ip4: Some("192.168.1.42/24".into()),
+            ip6: None,
+            speed_mbps: None,
+            signal: Some(92),
+        }),
+    }
+}
+
+pub fn data() -> NetworkData {
+    NetworkData::from_snapshot(snapshot())
+}
+
+pub fn app() -> App {
+    App::with_data(data(), &Config::default())
+}
+
+pub fn select_wifi(app: &mut App, ssid: &str) {
+    let networks = app.visible_networks();
+    let index = networks
+        .iter()
+        .position(|network| network.ssid == ssid)
+        .expect("fixture network");
+    move_to(app, index);
+}
+
+#[allow(dead_code)]
+pub fn select_saved(app: &mut App, id: &str) {
+    use nmru::action::Action;
+    use std::time::Instant;
+    app.dispatch(Action::SetTab(3), Instant::now());
+    let index = app
+        .visible_saved()
+        .iter()
+        .position(|profile| profile.id == id)
+        .expect("fixture profile");
+    move_to(app, index);
+}
+
+fn move_to(app: &mut App, index: usize) {
+    use std::time::Instant;
+    while app.nav().current() < index {
+        app.dispatch(Action::Move(1), Instant::now());
+    }
+    while app.nav().current() > index {
+        app.dispatch(Action::Move(-1), Instant::now());
+    }
+}
+
+#[allow(dead_code)]
+pub fn activate_command(commands: &[Command]) -> (u64, Target) {
+    for command in commands {
+        if let Command::Activate {
+            attempt, target, ..
+        } = command
+        {
+            return (attempt.get(), target.clone());
+        }
+    }
+    panic!(
+        "expected an Activate command, got {} commands",
+        commands.len()
+    );
+}
+
+#[allow(dead_code)]
+pub fn assert_activate(command: &Command) -> (u64, Target) {
+    match command {
+        Command::Activate {
+            attempt, target, ..
+        } => (attempt.get(), target.clone()),
+        _ => panic!("expected Activate"),
+    }
+}

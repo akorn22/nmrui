@@ -1,0 +1,112 @@
+//! Deterministic rendering snapshots using `TestBackend`.
+
+mod common;
+
+use std::time::Instant;
+
+use insta::assert_snapshot;
+use nmru::{action::Action, app::App, theme::Theme, ui::Ui};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
+use common::{app, select_wifi};
+
+const WIDTH: u16 = 100;
+const HEIGHT: u16 = 28;
+
+fn render(app: &App, width: u16, height: u16, ascii: bool) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let ui = Ui::new(Theme::new(false, false, ascii));
+    terminal
+        .draw(|frame| ui.draw(frame, app))
+        .expect("draw frame");
+    buffer_to_string(terminal.backend().buffer())
+}
+
+fn buffer_to_string(buffer: &Buffer) -> String {
+    let width = buffer.area.width as usize;
+    let mut output = String::new();
+    for line in buffer.content().chunks(width) {
+        let mut text = line
+            .iter()
+            .map(|cell| {
+                if cell.symbol().is_empty() {
+                    " "
+                } else {
+                    cell.symbol()
+                }
+            })
+            .collect::<String>();
+        while text.ends_with(' ') {
+            text.pop();
+        }
+        output.push_str(&text);
+        output.push('\n');
+    }
+    output
+}
+
+fn dispatch(app: &mut App, action: Action) {
+    app.dispatch(action, Instant::now());
+}
+
+#[test]
+fn normal_layout() {
+    let app = app();
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn filtered_list() {
+    let mut app = app();
+    dispatch(&mut app, Action::Filter);
+    for character in "of".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    dispatch(&mut app, Action::Enter);
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn password_modal() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    dispatch(&mut app, Action::Enter);
+    for character in "hunter2".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn details_modal() {
+    let mut app = app();
+    select_wifi(&mut app, "home-5G");
+    dispatch(&mut app, Action::Details);
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn help_modal() {
+    let mut app = app();
+    dispatch(&mut app, Action::Help);
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn eighty_by_twenty_four() {
+    let app = app();
+    assert_snapshot!(render(&app, 80, 24, false));
+}
+
+#[test]
+fn too_small() {
+    let app = app();
+    assert_snapshot!(render(&app, 50, 12, false));
+}
+
+#[test]
+fn ascii_fallback() {
+    let app = app();
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, true));
+}
