@@ -460,3 +460,26 @@ pub trait NetworkBackend: Send + Sync + 'static {
 
     fn events(&self) -> impl Future<Output = Result<BackendEvents, AppError>> + Send + '_;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::SecurityKind;
+
+    #[test]
+    fn security_labels_and_capabilities() {
+        assert_eq!(SecurityKind::Open.label(), "open");
+        assert_eq!(SecurityKind::Wpa2.label(), "WPA2");
+        assert_eq!(SecurityKind::Wpa2Wpa3.label(), "WPA2/3");
+        assert_eq!(SecurityKind::Enterprise.label(), "802.1X");
+
+        assert!(!SecurityKind::Open.needs_password());
+        assert!(SecurityKind::Wpa2.needs_password());
+        assert!(SecurityKind::Wpa3.needs_password());
+
+        assert!(SecurityKind::Open.is_supported());
+        assert!(SecurityKind::Wpa3.is_supported());
+        assert!(!SecurityKind::Enterprise.is_supported());
+        assert!(!SecurityKind::Wep.is_supported());
+        assert!(!SecurityKind::Owe.is_supported());
+    }
+}

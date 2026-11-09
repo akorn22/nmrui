@@ -32,13 +32,38 @@ pub fn color(signal: u8, theme: &Theme) -> Color {
     }
 }
 
-/// Band label from a frequency in MHz.
-#[must_use]
-pub fn band(frequency_mhz: Option<u32>) -> &'static str {
-    match frequency_mhz {
-        Some(freq) if freq < 3_000 => "2.4G",
-        Some(freq) if freq < 6_000 => "5G",
-        Some(_) => "6G",
-        None => "—",
+#[cfg(test)]
+mod tests {
+    use super::{bars, color};
+    use crate::theme::Theme;
+
+    #[test]
+    fn bars_follow_signal_thresholds() {
+        let theme = Theme::new(false, false, false);
+        assert_eq!(bars(100, &theme), "▂▄▆█");
+        assert_eq!(bars(75, &theme), "▂▄▆█");
+        assert_eq!(bars(74, &theme), "▂▄▆_");
+        assert_eq!(bars(50, &theme), "▂▄▆_");
+        assert_eq!(bars(49, &theme), "▂▄__");
+        assert_eq!(bars(25, &theme), "▂▄__");
+        assert_eq!(bars(24, &theme), "▂___");
+    }
+
+    #[test]
+    fn ascii_bars_are_plain_text() {
+        let theme = Theme::new(false, false, true);
+        assert_eq!(bars(90, &theme), "****");
+        assert_eq!(bars(60, &theme), "***-");
+        assert_eq!(bars(30, &theme), "**--");
+        assert_eq!(bars(10, &theme), "*---");
+    }
+
+    #[test]
+    fn color_thresholds_are_distinct() {
+        let theme = Theme::new(false, false, false);
+        assert_eq!(color(100, &theme), theme.green());
+        assert_eq!(color(70, &theme), theme.yellow());
+        assert_eq!(color(40, &theme), theme.yellow());
+        assert_eq!(color(39, &theme), theme.red());
     }
 }
