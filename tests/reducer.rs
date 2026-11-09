@@ -181,7 +181,7 @@ fn auth_failure_prompts_for_password_again() {
 }
 
 #[test]
-fn saved_wifi_auth_failure_retries_as_wifi_with_new_secret() {
+fn saved_wifi_auth_failure_updates_only_the_psk() {
     let mut app = app();
     select_wifi(&mut app, "office");
     let dispatch = app.dispatch(Action::Enter, now());
@@ -202,7 +202,7 @@ fn saved_wifi_auth_failure_retries_as_wifi_with_new_secret() {
     };
     assert!(matches!(
         flow.target(),
-        Target::Wifi { ssid, .. } if ssid == "office"
+        Target::WifiProfile { uuid, .. } if *uuid == OFFICE
     ));
 
     for character in "newpass".chars() {
@@ -211,11 +211,11 @@ fn saved_wifi_auth_failure_retries_as_wifi_with_new_secret() {
     let dispatch = app.dispatch(Action::Enter, now());
     match &dispatch.commands[0] {
         Command::Activate { target, secret, .. } => {
-            // The fresh secret must go through the Wi-Fi path, which rebuilds
-            // and replaces the saved profile in NetworkManager.
+            // The retry updates the existing profile in place, so static IP,
+            // DNS, MAC randomisation and autoconnect settings are preserved.
             assert!(matches!(
                 target,
-                Target::Wifi { ssid, .. } if ssid == "office"
+                Target::WifiProfile { uuid, .. } if *uuid == OFFICE
             ));
             assert_eq!(
                 secret.as_ref().map(nmru::action::Secret::expose),
@@ -224,6 +224,23 @@ fn saved_wifi_auth_failure_retries_as_wifi_with_new_secret() {
         }
         _ => panic!("expected Activate"),
     }
+
+    // A second rejection must prompt again rather than silently reusing the
+    // same bad secret.
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::AuthFailed),
+        },
+        now(),
+    );
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::NeedPassword(flow))
+            if matches!(flow.target(), Target::WifiProfile { uuid, .. } if *uuid == OFFICE)
+    ));
 }
 
 #[test]

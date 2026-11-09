@@ -86,12 +86,11 @@ async fn main() -> color_eyre::Result<()> {
 
     send_commands(&command_tx, app.startup_commands()).await;
 
-    let mut input_open = true;
     let control = loop {
         terminal.draw(|frame| ui.draw(frame, &app))?;
 
         let control = tokio::select! {
-            event = input.next(), if input_open => {
+            event = input.next() => {
                 match event {
                     Some(Ok(event)) => match event {
                         Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -119,13 +118,14 @@ async fn main() -> color_eyre::Result<()> {
                         _ => {}
                     },
                     Some(Err(error)) => {
-                        tracing::warn!(%error, "terminal input stream failed");
-                        input_open = false;
+                        // In raw mode Ctrl-C is a key, not SIGINT, so without
+                        // an input stream the TUI could not be quit at all.
+                        tracing::warn!(%error, "terminal input stream failed; exiting");
+                        break ControlFlow::Quit;
                     }
                     None => {
-                        // Avoid a 100% CPU busy loop when stdin closes.
-                        tracing::debug!("terminal input stream ended");
-                        input_open = false;
+                        tracing::warn!("terminal input stream ended; exiting");
+                        break ControlFlow::Quit;
                     }
                 }
                 ControlFlow::Continue

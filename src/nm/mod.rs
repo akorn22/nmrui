@@ -155,6 +155,14 @@ pub enum Target {
         uuid: Uuid,
         interface: Option<String>,
     },
+    /// A saved Wi-Fi profile that may receive a fresh passphrase.
+    ///
+    /// Unlike [`Target::Wifi`], activation updates the existing profile in
+    /// place, preserving its IP, DNS, MAC and autoconnect settings.
+    WifiProfile {
+        uuid: Uuid,
+        interface: Option<String>,
+    },
     Vpn {
         uuid: Uuid,
     },
@@ -166,7 +174,9 @@ impl Target {
     pub fn label(&self) -> String {
         match self {
             Self::Wifi { ssid, .. } => ssid.clone(),
-            Self::Profile { uuid, .. } => format!("profile {uuid}"),
+            Self::Profile { uuid, .. } | Self::WifiProfile { uuid, .. } => {
+                format!("profile {uuid}")
+            }
             Self::Vpn { uuid } => format!("VPN {uuid}"),
         }
     }
@@ -174,7 +184,11 @@ impl Target {
     /// Whether activating this target requires a Wi-Fi passphrase.
     #[must_use]
     pub fn needs_password(&self) -> bool {
-        matches!(self, Self::Wifi { security, .. } if security.needs_password())
+        match self {
+            Self::Wifi { security, .. } => security.needs_password(),
+            Self::WifiProfile { .. } => true,
+            Self::Profile { .. } | Self::Vpn { .. } => false,
+        }
     }
 }
 
@@ -456,6 +470,18 @@ pub trait NetworkBackend: Send + Sync + 'static {
         target: &'a Target,
     ) -> impl Future<Output = Result<(), AppError>> + Send + 'a;
 
+    /// Tear down an activation that the UI just cancelled.
+    ///
+    /// Unlike [`deactivate`](Self::deactivate), this may wait briefly for
+    /// NetworkManager to publish a connection whose activation request was
+    /// already in flight when the attempt was aborted.
+    fn cancel<'a>(
+        &'a self,
+        target: &'a Target,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + 'a {
+        self.deactivate(target)
+    }
+
     fn set_wifi_enabled(
         &self,
         enabled: bool,
@@ -477,8 +503,9 @@ pub trait NetworkBackend: Send + Sync + 'static {
 
 #[cfg(test)]
 mod tests {
-    use super::SecurityKind;
+    use super::{SecurityKind, Target};
     use nmrs::SecurityFeatures;
+    use uuid::Uuid;
 
     fn features() -> SecurityFeatures {
         SecurityFeatures::default()
@@ -502,6 +529,24 @@ mod tests {
         assert!(!SecurityKind::Wep.is_supported());
         assert!(!SecurityKind::Owe.is_supported());
         assert!(!SecurityKind::Unknown.is_supported());
+    }
+
+    #[test]
+    fn saved_wifi_profiles_accept_a_fresh_password() {
+        let uuid = Uuid::from_u128(7);
+        let target = Target::WifiProfile {
+            uuid,
+            interface: None,
+        };
+        assert!(target.needs_password());
+        assert_eq!(target.label(), format!("profile {uuid}"));
+        assert!(
+            !Target::Profile {
+                uuid,
+                interface: None
+            }
+            .needs_password()
+        );
     }
 
     #[test]

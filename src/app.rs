@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use crate::action::{Action, BackendEvent, Command, ControlFlow, Operation};
 use crate::config::Config;
 use crate::nm::{
-    AppError, Device, DeviceKind, SavedKind, SavedProfile, SecurityKind, Snapshot, Target,
-    VpnProfile, WifiNetwork,
+    AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
+    WifiNetwork,
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
@@ -208,14 +208,14 @@ impl App {
                 let name = in_flight.target().label();
                 let plan = self.retry_plan(in_flight.target(), &error);
                 let auto_prompt = matches!(error, AppError::AuthFailed)
-                    && matches!(&plan, RetryPlan::Password(target) if target.needs_password());
+                    && matches!(&plan, RetryPlan::Password(_));
                 let failed = in_flight.fail(error.clone(), plan);
 
                 if auto_prompt {
-                    // A Wi-Fi profile with a missing or wrong stored secret
-                    // cannot activate by UUID again. Prompt for a fresh PSK;
-                    // the retry uses `Target::Wifi`, which rebuilds the saved
-                    // profile with the new secret.
+                    // A saved Wi-Fi profile with a missing or wrong stored
+                    // secret cannot activate by UUID again. Prompt for a fresh
+                    // PSK; the retry updates only that secret in place, so the
+                    // profile's IP, DNS, MAC and autoconnect settings survive.
                     let next = self.next_attempt();
                     let RetryOutcome::PromptPassword(prompt) = failed.retry(next) else {
                         unreachable!("password retry plan must prompt");
@@ -244,35 +244,28 @@ impl App {
 
     /// Decide how a failed attempt should be retried.
     ///
-    /// A saved Wi-Fi profile only exposes its UUID, but a fresh password needs
-    /// the SSID and security mode so the backend can rebuild the profile. When
-    /// authentication was the problem, translate it into a `Target::Wifi`.
+    /// A saved Wi-Fi profile only exposes its UUID, so a fresh password is
+    /// sent as a [`Target::WifiProfile`]: the backend updates the profile's
+    /// PSK in place and then activates it by UUID. No other settings are
+    /// touched, and the security mode does not matter because SAE and WPA-PSK
+    /// both store their passphrase in `802-11-wireless-security.psk`.
     fn retry_plan(&self, target: &Target, error: &AppError) -> RetryPlan {
         match target {
             Target::Wifi { security, .. } if security.needs_password() => {
                 RetryPlan::Password(target.clone())
             }
+            // A retried saved profile that fails again must keep prompting,
+            // not silently re-activate with the same rejected secret.
+            Target::WifiProfile { .. } => RetryPlan::Password(target.clone()),
             Target::Profile { uuid, interface } if matches!(error, AppError::AuthFailed) => {
                 let Some(profile) = self.data.find_saved_uuid(*uuid) else {
                     return RetryPlan::Silent;
                 };
-                let SavedKind::Wifi { ssid } = &profile.kind else {
+                if !matches!(profile.kind, SavedKind::Wifi { .. }) {
                     return RetryPlan::Silent;
-                };
-                let security = self
-                    .data
-                    .networks
-                    .iter()
-                    .find(|network| {
-                        network.ssid == *ssid
-                            && interface
-                                .as_deref()
-                                .is_none_or(|interface| network.interface == interface)
-                    })
-                    .map_or(SecurityKind::Wpa2, |network| network.security);
-                RetryPlan::Password(Target::Wifi {
-                    ssid: ssid.clone(),
-                    security,
+                }
+                RetryPlan::Password(Target::WifiProfile {
+                    uuid: *uuid,
                     interface: interface.clone(),
                 })
             }
@@ -706,9 +699,7 @@ impl App {
         }
 
         let attempt = self.next_attempt();
-        if let Target::Wifi { security, .. } = &target
-            && security.needs_password()
-        {
+        if target.needs_password() {
             return Mode::Connect(ConnectFlow::NeedPassword(Flow::prompt(target, attempt)));
         }
 

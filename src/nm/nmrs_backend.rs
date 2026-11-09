@@ -1,6 +1,6 @@
 //! Concrete [`NetworkBackend`] implementation on top of `nmrs`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use futures::StreamExt;
 use uuid::Uuid;
@@ -11,6 +11,13 @@ use super::{
     WifiNetwork,
 };
 use nmrs::{ActiveConnection, ConnectByUuidConfig, ConnectionError, NetworkManager, SettingsPatch};
+
+/// How long to wait for NetworkManager to publish the active connection of an
+/// activation that was aborted while its request was already in flight.
+const CANCEL_GRACE: Duration = Duration::from_secs(1);
+
+/// How often to re-check NetworkManager while waiting out [`CANCEL_GRACE`].
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// NetworkManager backend backed by `nmrs` and the system D-Bus.
 pub struct NmrsBackend {
@@ -24,6 +31,38 @@ impl NmrsBackend {
             AppError::Backend(format!("cannot connect to NetworkManager: {error}"))
         })?;
         Ok(Self { nm })
+    }
+
+    /// Find the active connection corresponding to an activation target.
+    async fn active_uuid_for(&self, target: &Target) -> Result<Option<Uuid>, AppError> {
+        let snapshot = self.nm.snapshot().await.map_err(AppError::from)?;
+        let uuid = match target {
+            Target::Wifi {
+                ssid, interface, ..
+            } => snapshot
+                .active_connections
+                .iter()
+                .find(|connection| {
+                    let ActiveConnection::Wifi(wifi) = connection else {
+                        return false;
+                    };
+                    wifi_target_matches(
+                        ssid,
+                        interface.as_deref(),
+                        &wifi.ssid,
+                        wifi.interface.as_deref(),
+                    )
+                })
+                .and_then(active_connection_uuid),
+            Target::Profile { uuid, .. }
+            | Target::WifiProfile { uuid, .. }
+            | Target::Vpn { uuid } => snapshot
+                .active_connections
+                .iter()
+                .find(|connection| active_connection_uuid(connection) == Some(*uuid))
+                .and_then(active_connection_uuid),
+        };
+        Ok(uuid)
     }
 }
 
@@ -250,10 +289,27 @@ impl NetworkBackend for NmrsBackend {
                     .map_err(AppError::from)
             }
             // `Target::Profile` intentionally uses the credentials already
-            // stored in the profile. A fresh Wi-Fi passphrase is sent as a
-            // `Target::Wifi`, which rebuilds and replaces the saved profile.
+            // stored in the profile.
             Target::Profile { uuid, interface } => {
                 let uuid = uuid.to_string();
+                let mut config = ConnectByUuidConfig::default();
+                config.interface = interface.as_deref();
+                self.nm
+                    .connect_by_uuid(&uuid, config)
+                    .await
+                    .map_err(AppError::from)
+            }
+            // A saved Wi-Fi profile whose stored secret was missing or wrong:
+            // replace only the PSK, then activate the same profile so its IP,
+            // DNS, MAC, autoconnect and hidden-network settings survive.
+            Target::WifiProfile { uuid, interface } => {
+                let uuid = uuid.to_string();
+                if let Some(psk) = secret {
+                    self.nm
+                        .update_saved_connection(&uuid, wifi_psk_patch(psk))
+                        .await
+                        .map_err(AppError::from)?;
+                }
                 let mut config = ConnectByUuidConfig::default();
                 config.interface = interface.as_deref();
                 self.nm
@@ -276,27 +332,12 @@ impl NetworkBackend for NmrsBackend {
 
     async fn deactivate(&self, target: &Target) -> Result<(), AppError> {
         match target {
-            Target::Wifi {
-                ssid, interface, ..
-            } => {
-                // Never blindly disconnect the interface: cancelling an
-                // activation that has not switched yet must leave the
-                // pre-existing connection alone. Only deactivate an active
-                // Wi-Fi connection that matches the attempted SSID (and
-                // interface, when known).
-                let snapshot = self.nm.snapshot().await.map_err(AppError::from)?;
-                let active = snapshot.active_connections.iter().find(|connection| {
-                    let nmrs::ActiveConnection::Wifi(wifi) = connection else {
-                        return false;
-                    };
-                    wifi_target_matches(
-                        ssid,
-                        interface.as_deref(),
-                        &wifi.ssid,
-                        wifi.interface.as_deref(),
-                    )
-                });
-                let Some(uuid) = active.and_then(active_connection_uuid) else {
+            // Never blindly disconnect the interface: an activation that has
+            // not switched yet must leave the pre-existing connection alone.
+            // Only deactivate an active Wi-Fi connection that matches the
+            // attempted SSID (and interface, when known).
+            Target::Wifi { .. } => {
+                let Some(uuid) = self.active_uuid_for(target).await? else {
                     return Ok(());
                 };
                 self.nm
@@ -304,11 +345,34 @@ impl NetworkBackend for NmrsBackend {
                     .await
                     .map_err(AppError::from)
             }
-            Target::Profile { uuid, .. } | Target::Vpn { uuid } => self
+            Target::Profile { uuid, .. }
+            | Target::WifiProfile { uuid, .. }
+            | Target::Vpn { uuid } => self
                 .nm
                 .disconnect_by_uuid(&uuid.to_string())
                 .await
                 .map_err(AppError::from),
+        }
+    }
+
+    async fn cancel(&self, target: &Target) -> Result<(), AppError> {
+        // Aborting the activation task does not cancel the D-Bus request that
+        // nmrs may already have sent. NetworkManager can publish the resulting
+        // active connection a moment later, so poll briefly instead of
+        // concluding from one snapshot that nothing was started.
+        let deadline = tokio::time::Instant::now() + CANCEL_GRACE;
+        loop {
+            if let Some(uuid) = self.active_uuid_for(target).await? {
+                return self
+                    .nm
+                    .disconnect_by_uuid(&uuid.to_string())
+                    .await
+                    .map_err(AppError::from);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(());
+            }
+            tokio::time::sleep(CANCEL_POLL_INTERVAL).await;
         }
     }
 
@@ -331,7 +395,9 @@ impl NetworkBackend for NmrsBackend {
     async fn forget(&self, target: &Target) -> Result<(), AppError> {
         match target {
             Target::Wifi { ssid, .. } => self.nm.forget(ssid).await.map_err(AppError::from),
-            Target::Profile { uuid, .. } | Target::Vpn { uuid } => self
+            Target::Profile { uuid, .. }
+            | Target::WifiProfile { uuid, .. }
+            | Target::Vpn { uuid } => self
                 .nm
                 .delete_saved_connection(&uuid.to_string())
                 .await
@@ -354,6 +420,24 @@ fn required_secret(secret: Option<&str>) -> Result<String, AppError> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| AppError::Message("a password is required for this network".into()))
+}
+
+/// Build a settings patch that replaces only the Wi-Fi passphrase.
+///
+/// `802-11-wireless-security.psk` holds the passphrase for both WPA-PSK and
+/// SAE, so this works regardless of the profile's key-management mode. Every
+/// other section and key is left untouched by `update_saved_connection`.
+fn wifi_psk_patch(psk: &str) -> SettingsPatch {
+    use nmrs::raw::zvariant::{OwnedValue, Str};
+
+    let mut entries = HashMap::new();
+    entries.insert("psk".to_owned(), OwnedValue::from(Str::from(psk)));
+    let mut overlay = HashMap::new();
+    overlay.insert("802-11-wireless-security".to_owned(), entries);
+
+    let mut patch = SettingsPatch::default();
+    patch.raw_overlay = Some(overlay);
+    patch
 }
 
 fn saved_kind(summary: &nmrs::SettingsSummary) -> SavedKind {
@@ -549,13 +633,29 @@ fn _assert_error_is_send_sync() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_active_uuid, wifi_target_matches};
+    use super::{parse_active_uuid, wifi_psk_patch, wifi_target_matches};
 
     #[test]
     fn malformed_active_uuids_are_skipped() {
         assert!(parse_active_uuid("not-a-uuid").is_none());
         assert!(parse_active_uuid("").is_none());
         assert!(parse_active_uuid("00000000-0000-0000-0000-000000000000").is_some());
+    }
+
+    #[test]
+    fn psk_patch_only_replaces_the_secret() {
+        let patch = wifi_psk_patch("new-secret");
+        let overlay = patch.raw_overlay.expect("overlay present");
+        assert_eq!(overlay.len(), 1);
+        let security = &overlay["802-11-wireless-security"];
+        assert_eq!(security.len(), 1);
+        assert!(security.contains_key("psk"));
+
+        // All the settings the rebuild path used to clobber stay untouched.
+        assert!(patch.autoconnect.is_none());
+        assert!(patch.autoconnect_priority.is_none());
+        assert!(patch.id.is_none());
+        assert!(patch.interface_name.is_none());
     }
 
     #[test]

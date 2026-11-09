@@ -117,7 +117,7 @@ async fn handle_command<B: NetworkBackend>(
                     *current = Some((current_attempt, handle));
                 }
             }
-            let result = backend.deactivate(&target).await;
+            let result = backend.cancel(&target).await;
             send(
                 event_tx,
                 BackendEvent::OperationResult {

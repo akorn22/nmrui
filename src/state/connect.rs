@@ -239,16 +239,8 @@ impl Flow<Failed> {
     #[must_use]
     pub fn retry(self, attempt: AttemptId) -> RetryOutcome {
         match self.state.retry {
-            RetryPlan::Password(target) if target.needs_password() => {
-                RetryOutcome::PromptPassword(Flow::prompt(target, attempt))
-            }
             RetryPlan::Password(target) => {
-                let command = Command::Activate {
-                    attempt,
-                    target: target.clone(),
-                    secret: None,
-                };
-                RetryOutcome::Activate(Flow::start(target, attempt), command)
+                RetryOutcome::PromptPassword(Flow::prompt(target, attempt))
             }
             RetryPlan::Silent => {
                 let command = Command::Activate {
