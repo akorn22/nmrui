@@ -2,7 +2,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -27,6 +27,8 @@ struct FakeBackend {
     mode: Mode,
     started: mpsc::UnboundedSender<()>,
     deactivations: AtomicUsize,
+    nudges: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
+    ready: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
 
 impl FakeBackend {
@@ -36,8 +38,33 @@ impl FakeBackend {
             mode,
             started,
             deactivations: AtomicUsize::new(0),
+            nudges: Mutex::new(None),
+            ready: Mutex::new(None),
         });
         (backend, started_rx)
+    }
+
+    /// A backend whose event stream can be nudged by the test.
+    #[allow(clippy::type_complexity)]
+    fn new_nudgeable(
+        mode: Mode,
+    ) -> (
+        Arc<Self>,
+        mpsc::UnboundedReceiver<()>,
+        mpsc::UnboundedSender<()>,
+        mpsc::UnboundedReceiver<()>,
+    ) {
+        let (started, started_rx) = mpsc::unbounded_channel();
+        let (nudge_tx, nudge_rx) = mpsc::unbounded_channel();
+        let (ready_tx, ready_rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(Self {
+            mode,
+            started,
+            deactivations: AtomicUsize::new(0),
+            nudges: Mutex::new(Some(nudge_rx)),
+            ready: Mutex::new(Some(ready_tx)),
+        });
+        (backend, started_rx, nudge_tx, ready_rx)
     }
 }
 
@@ -76,7 +103,15 @@ impl NetworkBackend for FakeBackend {
     }
 
     async fn events(&self) -> Result<BackendEvents, AppError> {
-        Ok(Box::pin(stream::pending()))
+        if let Some(ready) = self.ready.lock().expect("ready lock").take() {
+            let _ = ready.send(());
+        }
+        let Some(mut nudges) = self.nudges.lock().expect("nudge lock").take() else {
+            return Ok(Box::pin(stream::pending()));
+        };
+        Ok(Box::pin(stream::poll_fn(move |context| {
+            nudges.poll_recv(context)
+        })))
     }
 }
 
@@ -84,7 +119,6 @@ fn target() -> Target {
     Target::Wifi {
         ssid: "test".into(),
         security: SecurityKind::Wpa2,
-        save: true,
         interface: Some("wlan0".into()),
     }
 }
@@ -199,5 +233,56 @@ async fn cancel_aborts_in_flight_activation_and_deactivates() {
     );
     assert_eq!(backend.deactivations.load(Ordering::SeqCst), 1);
 
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_is_responsive_while_refresh_is_debounced() {
+    let (backend, mut started, nudges, mut ready) = FakeBackend::new_nudgeable(Mode::Hang);
+    let mut harness = Harness::start(Arc::clone(&backend));
+    tokio::time::timeout(Duration::from_secs(5), ready.recv())
+        .await
+        .expect("monitor should subscribe")
+        .expect("ready signal");
+
+    let target = target();
+    harness
+        .command(Command::Activate {
+            attempt: AttemptId::new(1),
+            target: target.clone(),
+            secret: None,
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), started.recv())
+        .await
+        .expect("activation should start")
+        .expect("start signal");
+
+    // Start a refresh debounce, then make sure the worker is waiting on the
+    // deadline before asking it to cancel.
+    nudges.send(()).expect("monitor alive");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    harness
+        .command(Command::CancelActivation {
+            attempt: AttemptId::new(1),
+            target,
+        })
+        .await;
+
+    // The old implementation slept for 500 ms inside the nudge arm, so this
+    // would time out. A select! deadline keeps commands responsive.
+    let event = tokio::time::timeout(Duration::from_millis(300), harness.event())
+        .await
+        .expect("cancel blocked behind the refresh debounce");
+    match event {
+        BackendEvent::OperationResult { operation, result } => {
+            assert_eq!(operation, Operation::Cancel);
+            assert_eq!(result, Ok(()));
+        }
+        _ => panic!("expected cancel OperationResult"),
+    }
+
+    drop(nudges);
     harness.shutdown().await;
 }

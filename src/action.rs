@@ -71,6 +71,7 @@ impl std::fmt::Debug for Secret {
 }
 
 /// Commands sent from the UI to the NetworkManager worker.
+#[derive(Debug)]
 pub enum Command {
     RefreshAll,
     Scan,

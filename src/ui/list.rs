@@ -466,6 +466,7 @@ fn security_color(security: crate::nm::SecurityKind, theme: &Theme) -> ratatui::
         SecurityKind::Wpa2Wpa3 => theme.cyan(),
         SecurityKind::Enterprise => theme.yellow(),
         SecurityKind::Owe => theme.cyan(),
+        SecurityKind::Unknown => theme.muted(),
     }
 }
 

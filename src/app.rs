@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use crate::action::{Action, BackendEvent, Command, ControlFlow, Operation};
 use crate::config::Config;
 use crate::nm::{
-    AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
-    WifiNetwork,
+    AppError, Device, DeviceKind, SavedKind, SavedProfile, SecurityKind, Snapshot, Target,
+    VpnProfile, WifiNetwork,
 };
-use crate::state::connect::{AttemptId, ConnectFlow};
+use crate::state::connect::{AttemptId, ConnectFlow, Flow, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
 use crate::state::mode::{Browse, ConfirmForget, Details, Filter, Help, Mode};
 use crate::state::nav::{Nav, Pane, Tab};
@@ -187,15 +187,48 @@ impl App {
             return Vec::new();
         }
 
+        let ConnectFlow::InFlight(in_flight) = flow else {
+            tracing::debug!(
+                attempt = attempt.get(),
+                target = %target.label(),
+                "dropping activation result for a flow that is not in flight"
+            );
+            self.mode = Mode::Connect(flow);
+            return Vec::new();
+        };
+
         match result {
             Ok(()) => {
-                let name = flow.target().label();
-                self.mode = flow.succeed();
+                let name = in_flight.target().label();
+                self.mode = in_flight.succeed();
                 self.toast(format!("Connected to {name}"), ToastLevel::Success, now);
                 vec![Command::RefreshAll]
             }
             Err(error) => {
-                let name = flow.target().label();
+                let name = in_flight.target().label();
+                let plan = self.retry_plan(in_flight.target(), &error);
+                let auto_prompt = matches!(error, AppError::AuthFailed)
+                    && matches!(&plan, RetryPlan::Password(target) if target.needs_password());
+                let failed = in_flight.fail(error.clone(), plan);
+
+                if auto_prompt {
+                    // A Wi-Fi profile with a missing or wrong stored secret
+                    // cannot activate by UUID again. Prompt for a fresh PSK;
+                    // the retry uses `Target::Wifi`, which rebuilds the saved
+                    // profile with the new secret.
+                    let next = self.next_attempt();
+                    let RetryOutcome::PromptPassword(prompt) = failed.retry(next) else {
+                        unreachable!("password retry plan must prompt");
+                    };
+                    self.toast(
+                        format!("Authentication failed for {name} — enter the password"),
+                        ToastLevel::Error,
+                        now,
+                    );
+                    self.mode = Mode::Connect(ConnectFlow::NeedPassword(prompt));
+                    return vec![Command::RefreshAll];
+                }
+
                 let message = match &error {
                     AppError::AuthFailed => {
                         format!("Authentication failed for {name} — retry with the password")
@@ -203,9 +236,47 @@ impl App {
                     other => format!("{name}: {other}"),
                 };
                 self.toast(message, ToastLevel::Error, now);
-                self.mode = Mode::Connect(flow.fail(error));
+                self.mode = Mode::Connect(ConnectFlow::Failed(failed));
                 vec![Command::RefreshAll]
             }
+        }
+    }
+
+    /// Decide how a failed attempt should be retried.
+    ///
+    /// A saved Wi-Fi profile only exposes its UUID, but a fresh password needs
+    /// the SSID and security mode so the backend can rebuild the profile. When
+    /// authentication was the problem, translate it into a `Target::Wifi`.
+    fn retry_plan(&self, target: &Target, error: &AppError) -> RetryPlan {
+        match target {
+            Target::Wifi { security, .. } if security.needs_password() => {
+                RetryPlan::Password(target.clone())
+            }
+            Target::Profile { uuid, interface } if matches!(error, AppError::AuthFailed) => {
+                let Some(profile) = self.data.find_saved_uuid(*uuid) else {
+                    return RetryPlan::Silent;
+                };
+                let SavedKind::Wifi { ssid } = &profile.kind else {
+                    return RetryPlan::Silent;
+                };
+                let security = self
+                    .data
+                    .networks
+                    .iter()
+                    .find(|network| {
+                        network.ssid == *ssid
+                            && interface
+                                .as_deref()
+                                .is_none_or(|interface| network.interface == interface)
+                    })
+                    .map_or(SecurityKind::Wpa2, |network| network.security);
+                RetryPlan::Password(Target::Wifi {
+                    ssid: ssid.clone(),
+                    security,
+                    interface: interface.clone(),
+                })
+            }
+            _ => RetryPlan::Silent,
         }
     }
 
@@ -516,86 +587,72 @@ impl App {
             ConnectFlow::NeedPassword(mut flow) => match action {
                 Action::Escape => {
                     self.toast("Connection cancelled", ToastLevel::Info, now);
-                    Mode::Browse(Browse::new())
+                    flow.cancel()
                 }
                 Action::Enter => {
-                    if flow.input_mut().is_some_and(|input| input.is_empty()) {
+                    if flow.input().is_empty() {
                         self.toast("Password cannot be empty", ToastLevel::Warning, now);
                         return Mode::Connect(ConnectFlow::NeedPassword(flow));
                     }
-                    let (next, command) = match ConnectFlow::NeedPassword(flow).submit_password() {
-                        Ok(result) => result,
-                        Err(flow) => return Mode::Connect(*flow),
-                    };
+                    let (next, command) = flow.submit();
                     commands.push(command);
-                    Mode::Connect(next)
+                    Mode::Connect(ConnectFlow::InFlight(next))
                 }
                 Action::Char(character) => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::InsertChar(character));
-                    }
+                    flow.input_mut().handle(InputRequest::InsertChar(character));
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 Action::Backspace => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::DeletePrevChar);
-                    }
+                    flow.input_mut().handle(InputRequest::DeletePrevChar);
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 Action::Delete => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::DeleteNextChar);
-                    }
+                    flow.input_mut().handle(InputRequest::DeleteNextChar);
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 Action::Left => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::GoToPrevChar);
-                    }
+                    flow.input_mut().handle(InputRequest::GoToPrevChar);
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 Action::Right => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::GoToNextChar);
-                    }
+                    flow.input_mut().handle(InputRequest::GoToNextChar);
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 Action::Home => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::GoToStart);
-                    }
+                    flow.input_mut().handle(InputRequest::GoToStart);
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 Action::End => {
-                    if let Some(input) = flow.input_mut() {
-                        input.handle(InputRequest::GoToEnd);
-                    }
+                    flow.input_mut().handle(InputRequest::GoToEnd);
                     Mode::Connect(ConnectFlow::NeedPassword(flow))
                 }
                 _ => Mode::Connect(ConnectFlow::NeedPassword(flow)),
             },
             ConnectFlow::InFlight(flow) => match action {
                 Action::Escape => {
-                    let attempt = flow.attempt();
-                    let target = flow.target().clone();
-                    commands.push(Command::CancelActivation { attempt, target });
+                    let (mode, command) = flow.cancel();
+                    commands.push(command);
                     self.toast("Connection cancelled", ToastLevel::Info, now);
-                    Mode::Browse(Browse::new())
+                    mode
                 }
                 _ => Mode::Connect(ConnectFlow::InFlight(flow)),
             },
             ConnectFlow::Failed(flow) => match action {
                 Action::Escape => {
                     self.toast("Connection closed", ToastLevel::Info, now);
-                    Mode::Browse(Browse::new())
+                    flow.cancel()
                 }
                 Action::Enter => {
                     let attempt = self.next_attempt();
-                    let (next, command) = ConnectFlow::Failed(flow).retry(attempt);
-                    if let Some(command) = command {
-                        commands.push(command);
+                    match flow.retry(attempt) {
+                        RetryOutcome::PromptPassword(prompt) => {
+                            Mode::Connect(ConnectFlow::NeedPassword(prompt))
+                        }
+                        RetryOutcome::Activate(next, command) => {
+                            commands.push(command);
+                            Mode::Connect(ConnectFlow::InFlight(next))
+                        }
                     }
-                    Mode::Connect(next)
                 }
                 _ => Mode::Connect(ConnectFlow::Failed(flow)),
             },
@@ -652,7 +709,7 @@ impl App {
         if let Target::Wifi { security, .. } = &target
             && security.needs_password()
         {
-            return Mode::Connect(ConnectFlow::need_password(target, attempt));
+            return Mode::Connect(ConnectFlow::NeedPassword(Flow::prompt(target, attempt)));
         }
 
         let name = target.label();
@@ -662,7 +719,7 @@ impl App {
             secret: None,
         });
         self.toast(format!("Connecting to {name}…"), ToastLevel::Info, now);
-        Mode::Connect(ConnectFlow::in_flight(target, attempt))
+        Mode::Connect(ConnectFlow::InFlight(Flow::start(target, attempt)))
     }
 
     /// Filter text currently in effect (live while the filter overlay is open).
@@ -821,7 +878,6 @@ impl App {
                 Some(Target::Wifi {
                     ssid: network.ssid.clone(),
                     security: network.security,
-                    save: true,
                     interface: Some(network.interface.clone()),
                 })
             }
@@ -860,7 +916,6 @@ impl App {
                         Some(Target::Wifi {
                             ssid: network.ssid.clone(),
                             security: network.security,
-                            save: true,
                             interface: Some(network.interface.clone()),
                         })
                     })

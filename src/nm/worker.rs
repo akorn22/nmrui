@@ -6,7 +6,11 @@
 use std::{sync::Arc, time::Duration};
 
 use futures::StreamExt;
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{Instant, sleep_until},
+};
 
 use crate::action::{BackendEvent, Command, Operation, Secret};
 use crate::nm::{AppError, NetworkBackend};
@@ -23,19 +27,27 @@ pub async fn run<B: NetworkBackend>(
     spawn_monitor(Arc::clone(&backend), nudge_tx);
 
     let mut current: Option<(crate::state::connect::AttemptId, JoinHandle<()>)> = None;
+    let mut monitor_open = true;
+    let mut refresh_at: Option<Instant> = None;
 
     loop {
         tokio::select! {
             command = command_rx.recv() => {
                 let Some(command) = command else { break };
+                // Commands stay responsive while a monitor refresh is pending.
                 handle_command(command, &backend, &event_tx, &mut current).await;
             }
-            nudge = nudge_rx.recv() => {
-                if nudge.is_none() {
-                    // Monitor task ended; keep serving commands.
-                    continue;
+            nudge = nudge_rx.recv(), if monitor_open && refresh_at.is_none() => {
+                if nudge.is_some() {
+                    refresh_at = Some(Instant::now() + NUDGE_DEBOUNCE);
+                } else {
+                    // Monitor task ended; keep serving commands without
+                    // spinning on the closed channel.
+                    monitor_open = false;
                 }
-                tokio::time::sleep(NUDGE_DEBOUNCE).await;
+            }
+            _ = sleep_until(refresh_at.unwrap_or_else(Instant::now)), if refresh_at.is_some() => {
+                refresh_at = None;
                 while nudge_rx.try_recv().is_ok() {}
                 refresh(&backend, &event_tx).await;
             }

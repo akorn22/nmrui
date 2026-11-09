@@ -153,7 +153,7 @@ fn stale_activation_result_is_dropped() {
 }
 
 #[test]
-fn auth_failure_can_retry_with_password() {
+fn auth_failure_prompts_for_password_again() {
     let mut app = app();
     select_wifi(&mut app, "neighbours");
     app.dispatch(Action::Enter, now());
@@ -171,13 +171,81 @@ fn auth_failure_can_retry_with_password() {
         },
         now(),
     );
-    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
 
-    app.dispatch(Action::Enter, now());
+    // A wrong password immediately asks for a new one instead of retrying the
+    // same target without a secret.
     assert!(matches!(
         app.mode(),
         Mode::Connect(ConnectFlow::NeedPassword(_))
     ));
+}
+
+#[test]
+fn saved_wifi_auth_failure_retries_as_wifi_with_new_secret() {
+    let mut app = app();
+    select_wifi(&mut app, "office");
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    assert!(matches!(target, Target::Profile { uuid, .. } if uuid == OFFICE));
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::AuthFailed),
+        },
+        now(),
+    );
+
+    let Mode::Connect(ConnectFlow::NeedPassword(flow)) = app.mode() else {
+        panic!("expected a password prompt for the saved Wi-Fi profile");
+    };
+    assert!(matches!(
+        flow.target(),
+        Target::Wifi { ssid, .. } if ssid == "office"
+    ));
+
+    for character in "newpass".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            // The fresh secret must go through the Wi-Fi path, which rebuilds
+            // and replaces the saved profile in NetworkManager.
+            assert!(matches!(
+                target,
+                Target::Wifi { ssid, .. } if ssid == "office"
+            ));
+            assert_eq!(
+                secret.as_ref().map(nmru::action::Secret::expose),
+                Some("newpass")
+            );
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn non_auth_failure_stays_in_failed_mode() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::Timeout),
+        },
+        now(),
+    );
+    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
 }
 
 #[test]

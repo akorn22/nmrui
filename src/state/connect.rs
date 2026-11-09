@@ -1,15 +1,17 @@
 //! Typestate connect flow.
 //!
 //! Each state consumes `self` when it transitions, so a double submit or a
-//! success followed by a retry is a compile error. Runtime races (a stale
-//! worker result) are handled by matching [`AttemptId`] in `App::dispatch`.
+//! success followed by a retry is a compile error: the transition methods live
+//! on the typed [`Flow`] states, not on the runtime [`ConnectFlow`] union.
+//! Runtime races (a stale worker result) are handled by matching [`AttemptId`]
+//! in `App::dispatch`.
 
-use std::time::Instant;
+use std::{fmt, time::Instant};
 
 use tui_input::{Input, InputRequest};
 use zeroize::Zeroize;
 
-use crate::action::Command;
+use crate::action::{Command, Secret};
 use crate::nm::{AppError, Target};
 use crate::state::mode::{Browse, Mode};
 
@@ -30,7 +32,7 @@ impl AttemptId {
 }
 
 /// Password input that wipes its buffer on drop and when submitted.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SecretInput {
     input: Input,
 }
@@ -65,6 +67,12 @@ impl SecretInput {
     }
 }
 
+impl fmt::Debug for SecretInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretInput(***)")
+    }
+}
+
 impl Drop for SecretInput {
     fn drop(&mut self) {
         let mut value = self.input.value_and_reset();
@@ -86,6 +94,35 @@ pub struct NeedPassword {
     input: SecretInput,
 }
 
+/// The activation is running in a worker child task.
+#[derive(Debug)]
+pub struct InFlight {
+    started: Instant,
+}
+
+/// The last attempt failed.
+#[derive(Debug)]
+pub struct Failed {
+    error: AppError,
+    retry: RetryPlan,
+}
+
+/// What to do when the user retries a failed attempt.
+#[derive(Debug, Clone)]
+pub enum RetryPlan {
+    /// Re-send an activation without a secret, using the original target.
+    Silent,
+    /// Ask for a password for `target`, then activate with that secret.
+    Password(Target),
+}
+
+/// The result of retrying a failed flow.
+#[derive(Debug)]
+pub enum RetryOutcome {
+    PromptPassword(Flow<NeedPassword>),
+    Activate(Flow<InFlight>, Command),
+}
+
 impl<S> Flow<S> {
     #[must_use]
     pub fn attempt(&self) -> AttemptId {
@@ -99,21 +136,94 @@ impl<S> Flow<S> {
 }
 
 impl Flow<NeedPassword> {
+    /// Start a flow that waits for a password for `target`.
+    #[must_use]
+    pub fn prompt(target: Target, attempt: AttemptId) -> Self {
+        Self {
+            attempt,
+            target,
+            state: NeedPassword::default(),
+        }
+    }
+
     /// Read-only access to the password input for rendering.
     #[must_use]
     pub fn input(&self) -> &SecretInput {
         &self.state.input
     }
 
-    pub fn input_mut(&mut self) -> Option<&mut SecretInput> {
-        Some(&mut self.state.input)
+    pub fn input_mut(&mut self) -> &mut SecretInput {
+        &mut self.state.input
+    }
+
+    /// Submit the password and move to `InFlight`.
+    ///
+    /// This consumes the `NeedPassword` flow, so submitting twice cannot
+    /// compile.
+    #[must_use]
+    pub fn submit(self) -> (Flow<InFlight>, Command) {
+        let secret = self.state.input.take();
+        let command = Command::Activate {
+            attempt: self.attempt,
+            target: self.target.clone(),
+            secret: Some(Secret::new(secret)),
+        };
+        let next = Flow::start(self.target, self.attempt);
+        (next, command)
+    }
+
+    /// Abandon the flow without activating anything.
+    #[must_use]
+    pub fn cancel(self) -> Mode {
+        Mode::Browse(Browse::new())
     }
 }
 
 impl Flow<InFlight> {
+    /// Start an activation flow.
+    #[must_use]
+    pub fn start(target: Target, attempt: AttemptId) -> Self {
+        Self {
+            attempt,
+            target,
+            state: InFlight {
+                started: Instant::now(),
+            },
+        }
+    }
+
     #[must_use]
     pub fn started(&self) -> Instant {
         self.state.started
+    }
+
+    /// Turn an in-flight flow into a failed flow while preserving metadata.
+    #[must_use]
+    pub fn fail(self, error: AppError, retry: RetryPlan) -> Flow<Failed> {
+        Flow {
+            attempt: self.attempt,
+            target: self.target,
+            state: Failed { error, retry },
+        }
+    }
+
+    /// Successful connection: go straight to browse, with no lingering modal.
+    #[must_use]
+    pub fn succeed(self) -> Mode {
+        Mode::Browse(Browse::new())
+    }
+
+    /// Cancel the attempt. The worker aborts the child task and only
+    /// deactivates the connection this attempt actually started.
+    #[must_use]
+    pub fn cancel(self) -> (Mode, Command) {
+        (
+            Mode::Browse(Browse::new()),
+            Command::CancelActivation {
+                attempt: self.attempt,
+                target: self.target,
+            },
+        )
     }
 }
 
@@ -122,21 +232,43 @@ impl Flow<Failed> {
     pub fn error(&self) -> &AppError {
         &self.state.error
     }
+
+    /// Retry the failed flow with a fresh attempt id.
+    ///
+    /// The retry plan decides whether the user must enter a password first.
+    #[must_use]
+    pub fn retry(self, attempt: AttemptId) -> RetryOutcome {
+        match self.state.retry {
+            RetryPlan::Password(target) if target.needs_password() => {
+                RetryOutcome::PromptPassword(Flow::prompt(target, attempt))
+            }
+            RetryPlan::Password(target) => {
+                let command = Command::Activate {
+                    attempt,
+                    target: target.clone(),
+                    secret: None,
+                };
+                RetryOutcome::Activate(Flow::start(target, attempt), command)
+            }
+            RetryPlan::Silent => {
+                let command = Command::Activate {
+                    attempt,
+                    target: self.target.clone(),
+                    secret: None,
+                };
+                RetryOutcome::Activate(Flow::start(self.target, attempt), command)
+            }
+        }
+    }
+
+    /// Close the failed flow without retrying.
+    #[must_use]
+    pub fn cancel(self) -> Mode {
+        Mode::Browse(Browse::new())
+    }
 }
 
-/// The activation is running in a worker child task.
-#[derive(Debug)]
-pub struct InFlight {
-    started: Instant,
-}
-
-/// The last attempt failed.
-#[derive(Debug)]
-pub struct Failed {
-    error: AppError,
-}
-
-/// Runtime union of the connect typestate.
+/// Runtime union of the connect typestate, used only for storage and matching.
 #[derive(Debug)]
 pub enum ConnectFlow {
     NeedPassword(Flow<NeedPassword>),
@@ -145,26 +277,6 @@ pub enum ConnectFlow {
 }
 
 impl ConnectFlow {
-    #[must_use]
-    pub fn need_password(target: Target, attempt: AttemptId) -> Self {
-        Self::NeedPassword(Flow {
-            attempt,
-            target,
-            state: NeedPassword::default(),
-        })
-    }
-
-    #[must_use]
-    pub fn in_flight(target: Target, attempt: AttemptId) -> Self {
-        Self::InFlight(Flow {
-            attempt,
-            target,
-            state: InFlight {
-                started: Instant::now(),
-            },
-        })
-    }
-
     #[must_use]
     pub fn attempt(&self) -> AttemptId {
         match self {
@@ -203,95 +315,21 @@ impl ConnectFlow {
             _ => None,
         }
     }
+}
 
-    pub fn input_mut(&mut self) -> Option<&mut SecretInput> {
-        match self {
-            Self::NeedPassword(flow) => Some(&mut flow.state.input),
-            _ => None,
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::SecretInput;
+    use tui_input::InputRequest;
 
-    /// Submit the password and move to `InFlight`.
-    ///
-    /// Returns `self` unchanged when called in the wrong state so the caller can
-    /// keep its invariant without an unreachable branch.
-    pub fn submit_password(self) -> Result<(Self, Command), Box<Self>> {
-        match self {
-            Self::NeedPassword(flow) => {
-                let secret = flow.state.input.take();
-                let command = Command::Activate {
-                    attempt: flow.attempt,
-                    target: flow.target.clone(),
-                    secret: Some(crate::action::Secret::new(secret)),
-                };
-                Ok((
-                    Self::InFlight(Flow {
-                        attempt: flow.attempt,
-                        target: flow.target,
-                        state: InFlight {
-                            started: Instant::now(),
-                        },
-                    }),
-                    command,
-                ))
-            }
-            other => Err(Box::new(other)),
-        }
-    }
-
-    /// Turn an in-flight flow into a failed flow while preserving metadata.
-    #[must_use]
-    pub fn fail(self, error: AppError) -> Self {
-        match self {
-            Self::InFlight(flow) => Self::Failed(Flow {
-                attempt: flow.attempt,
-                target: flow.target,
-                state: Failed { error },
-            }),
-            other => other,
-        }
-    }
-
-    /// Successful connection: go straight to browse, with no lingering modal.
-    #[must_use]
-    pub fn succeed(self) -> Mode {
-        Mode::Browse(Browse::new())
-    }
-
-    /// Retry a failed flow with a fresh attempt id.
-    #[must_use]
-    pub fn retry(self, attempt: AttemptId) -> (Self, Option<Command>) {
-        match self {
-            Self::Failed(flow) => {
-                if let Target::Wifi { security, .. } = &flow.target
-                    && security.needs_password()
-                {
-                    return (Self::need_password(flow.target, attempt), None);
-                }
-                let command = Command::Activate {
-                    attempt,
-                    target: flow.target.clone(),
-                    secret: None,
-                };
-                (Self::in_flight(flow.target, attempt), Some(command))
-            }
-            other => (other, None),
-        }
-    }
-
-    /// Cancel the current flow. In-flight cancellation also asks the worker to
-    /// abort the child task and deactivate the target server-side.
-    #[must_use]
-    pub fn cancel(self) -> (Mode, Option<Command>) {
-        match self {
-            Self::InFlight(flow) => (
-                Mode::Browse(Browse::new()),
-                Some(Command::CancelActivation {
-                    attempt: flow.attempt,
-                    target: flow.target,
-                }),
-            ),
-            _ => (Mode::Browse(Browse::new()), None),
-        }
+    #[test]
+    fn secret_input_debug_does_not_leak_the_password() {
+        let mut input = SecretInput::new();
+        input.handle(InputRequest::InsertChar('h'));
+        input.handle(InputRequest::InsertChar('i'));
+        let rendered = format!("{input:?}");
+        assert!(!rendered.contains('h'));
+        assert!(!rendered.contains('i'));
+        assert_eq!(rendered, "SecretInput(***)");
     }
 }

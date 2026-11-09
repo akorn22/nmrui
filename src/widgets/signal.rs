@@ -5,6 +5,8 @@ use ratatui::style::Color;
 use crate::theme::Theme;
 
 /// Four-character signal meter.
+///
+/// Values above 100 are clamped so they still render a full meter.
 #[must_use]
 pub fn bars(signal: u8, theme: &Theme) -> String {
     let (full, three, two, one) = if theme.ascii {
@@ -12,7 +14,7 @@ pub fn bars(signal: u8, theme: &Theme) -> String {
     } else {
         ("▂▄▆█", "▂▄▆_", "▂▄__", "▂___")
     };
-    match signal {
+    match signal.min(100) {
         75..=100 => full.to_owned(),
         50..=74 => three.to_owned(),
         25..=49 => two.to_owned(),
@@ -20,15 +22,14 @@ pub fn bars(signal: u8, theme: &Theme) -> String {
     }
 }
 
-/// Signal color thresholds: green > 70, yellow 40–70, red < 40.
+/// Signal color thresholds, aligned with [`bars`]: green at 75+, yellow at
+/// 50–74, red below 50. Values above 100 are clamped.
 #[must_use]
 pub fn color(signal: u8, theme: &Theme) -> Color {
-    if signal > 70 {
-        theme.green()
-    } else if signal >= 40 {
-        theme.yellow()
-    } else {
-        theme.red()
+    match signal.min(100) {
+        75..=100 => theme.green(),
+        50..=74 => theme.yellow(),
+        _ => theme.red(),
     }
 }
 
@@ -41,6 +42,7 @@ mod tests {
     fn bars_follow_signal_thresholds() {
         let theme = Theme::new(false, false, false);
         assert_eq!(bars(100, &theme), "▂▄▆█");
+        assert_eq!(bars(255, &theme), "▂▄▆█");
         assert_eq!(bars(75, &theme), "▂▄▆█");
         assert_eq!(bars(74, &theme), "▂▄▆_");
         assert_eq!(bars(50, &theme), "▂▄▆_");
@@ -59,11 +61,17 @@ mod tests {
     }
 
     #[test]
-    fn color_thresholds_are_distinct() {
+    fn color_thresholds_align_with_bars() {
         let theme = Theme::new(false, false, false);
         assert_eq!(color(100, &theme), theme.green());
-        assert_eq!(color(70, &theme), theme.yellow());
-        assert_eq!(color(40, &theme), theme.yellow());
-        assert_eq!(color(39, &theme), theme.red());
+        assert_eq!(color(255, &theme), theme.green());
+        assert_eq!(color(75, &theme), theme.green());
+        // 71–74 used to be green while showing only three bars.
+        assert_eq!(color(74, &theme), theme.yellow());
+        assert_eq!(color(71, &theme), theme.yellow());
+        assert_eq!(color(50, &theme), theme.yellow());
+        assert_eq!(color(49, &theme), theme.red());
+        assert_eq!(color(25, &theme), theme.red());
+        assert_eq!(color(0, &theme), theme.red());
     }
 }

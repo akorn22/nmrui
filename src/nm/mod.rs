@@ -83,15 +83,19 @@ pub enum SecurityKind {
     Wpa2Wpa3,
     Enterprise,
     Owe,
+    /// The AP advertises privacy but no mechanism we can classify.
+    Unknown,
 }
 
 impl SecurityKind {
     /// Derive the closest user-facing security label from nmrs' capability flags.
+    ///
+    /// Personal (PSK/SAE) modes take precedence over enterprise ones: a
+    /// transition network advertising both is still usable with a password.
+    /// The bare privacy bit is not enough to call something WEP.
     #[must_use]
     pub fn from_features(features: &nmrs::SecurityFeatures) -> Self {
-        if features.eap || features.eap_suite_b_192 {
-            Self::Enterprise
-        } else if features.sae && features.psk {
+        if features.sae && features.psk {
             Self::Wpa2Wpa3
         } else if features.sae {
             Self::Wpa3
@@ -99,8 +103,12 @@ impl SecurityKind {
             Self::Wpa2
         } else if features.owe || features.owe_transition_mode {
             Self::Owe
-        } else if features.privacy || features.wep40 || features.wep104 {
+        } else if features.eap || features.eap_suite_b_192 {
+            Self::Enterprise
+        } else if features.wep40 || features.wep104 {
             Self::Wep
+        } else if features.privacy {
+            Self::Unknown
         } else {
             Self::Open
         }
@@ -117,6 +125,7 @@ impl SecurityKind {
             Self::Wpa2Wpa3 => "WPA2/3",
             Self::Enterprise => "802.1X",
             Self::Owe => "OWE",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -140,7 +149,6 @@ pub enum Target {
     Wifi {
         ssid: String,
         security: SecurityKind,
-        save: bool,
         interface: Option<String>,
     },
     Profile {
@@ -161,6 +169,12 @@ impl Target {
             Self::Profile { uuid, .. } => format!("profile {uuid}"),
             Self::Vpn { uuid } => format!("VPN {uuid}"),
         }
+    }
+
+    /// Whether activating this target requires a Wi-Fi passphrase.
+    #[must_use]
+    pub fn needs_password(&self) -> bool {
+        matches!(self, Self::Wifi { security, .. } if security.needs_password())
     }
 }
 
@@ -464,6 +478,11 @@ pub trait NetworkBackend: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::SecurityKind;
+    use nmrs::SecurityFeatures;
+
+    fn features() -> SecurityFeatures {
+        SecurityFeatures::default()
+    }
 
     #[test]
     fn security_labels_and_capabilities() {
@@ -471,6 +490,7 @@ mod tests {
         assert_eq!(SecurityKind::Wpa2.label(), "WPA2");
         assert_eq!(SecurityKind::Wpa2Wpa3.label(), "WPA2/3");
         assert_eq!(SecurityKind::Enterprise.label(), "802.1X");
+        assert_eq!(SecurityKind::Unknown.label(), "unknown");
 
         assert!(!SecurityKind::Open.needs_password());
         assert!(SecurityKind::Wpa2.needs_password());
@@ -481,5 +501,66 @@ mod tests {
         assert!(!SecurityKind::Enterprise.is_supported());
         assert!(!SecurityKind::Wep.is_supported());
         assert!(!SecurityKind::Owe.is_supported());
+        assert!(!SecurityKind::Unknown.is_supported());
+    }
+
+    #[test]
+    fn from_features_prefers_personal_modes() {
+        let mut mixed = features();
+        mixed.psk = true;
+        mixed.eap = true;
+        assert_eq!(SecurityKind::from_features(&mixed), SecurityKind::Wpa2);
+
+        let mut transition = features();
+        transition.psk = true;
+        transition.sae = true;
+        transition.eap = true;
+        assert_eq!(
+            SecurityKind::from_features(&transition),
+            SecurityKind::Wpa2Wpa3
+        );
+
+        let mut sae = features();
+        sae.sae = true;
+        sae.eap_suite_b_192 = true;
+        assert_eq!(SecurityKind::from_features(&sae), SecurityKind::Wpa3);
+    }
+
+    #[test]
+    fn from_features_classifies_capabilities() {
+        let mut open = features();
+        assert_eq!(SecurityKind::from_features(&open), SecurityKind::Open);
+
+        open.privacy = true;
+        assert_eq!(SecurityKind::from_features(&open), SecurityKind::Unknown);
+
+        let mut wep = features();
+        wep.privacy = true;
+        wep.wep40 = true;
+        assert_eq!(SecurityKind::from_features(&wep), SecurityKind::Wep);
+
+        let mut eap = features();
+        eap.privacy = true;
+        eap.eap = true;
+        assert_eq!(SecurityKind::from_features(&eap), SecurityKind::Enterprise);
+
+        let mut owe = features();
+        owe.owe = true;
+        assert_eq!(SecurityKind::from_features(&owe), SecurityKind::Owe);
+
+        let mut owe_transition = features();
+        owe_transition.owe_transition_mode = true;
+        assert_eq!(
+            SecurityKind::from_features(&owe_transition),
+            SecurityKind::Owe
+        );
+
+        let mut psk = features();
+        psk.psk = true;
+        assert_eq!(SecurityKind::from_features(&psk), SecurityKind::Wpa2);
+
+        let mut sae = features();
+        sae.sae = true;
+        assert_eq!(SecurityKind::from_features(&sae), SecurityKind::Wpa3);
     }
 }

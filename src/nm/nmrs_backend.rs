@@ -34,13 +34,16 @@ impl NetworkBackend for NmrsBackend {
         let active_uuids = snapshot
             .active_connections
             .iter()
-            .map(active_connection_uuid)
+            .filter_map(active_connection_uuid)
             .collect::<Vec<_>>();
 
         let mut interface_uuids = HashMap::new();
         for connection in &snapshot.active_connections {
-            if let Some(interface) = active_connection_interface(connection) {
-                interface_uuids.insert(interface.to_owned(), active_connection_uuid(connection));
+            if let (Some(interface), Some(uuid)) = (
+                active_connection_interface(connection),
+                active_connection_uuid(connection),
+            ) {
+                interface_uuids.insert(interface.to_owned(), uuid);
             }
         }
 
@@ -143,7 +146,7 @@ impl NetworkBackend for NmrsBackend {
                 && let Some(connection) = snapshot
                     .active_connections
                     .iter()
-                    .find(|c| active_connection_uuid(c) == uuid)
+                    .find(|c| active_connection_uuid(c) == Some(uuid))
             {
                 if device.ip4.is_none() {
                     device.ip4 = active_connection_ip4(connection).map(str::to_owned);
@@ -211,7 +214,6 @@ impl NetworkBackend for NmrsBackend {
                 ssid,
                 security,
                 interface,
-                ..
             } => {
                 let credentials = match security {
                     SecurityKind::Open => nmrs::WifiSecurity::Open,
@@ -236,12 +238,20 @@ impl NetworkBackend for NmrsBackend {
                             "OWE networks are not supported in v1".into(),
                         ));
                     }
+                    SecurityKind::Unknown => {
+                        return Err(AppError::Message(
+                            "this network's security type is unknown or unsupported".into(),
+                        ));
+                    }
                 };
                 self.nm
                     .connect(ssid, interface.as_deref(), credentials)
                     .await
                     .map_err(AppError::from)
             }
+            // `Target::Profile` intentionally uses the credentials already
+            // stored in the profile. A fresh Wi-Fi passphrase is sent as a
+            // `Target::Wifi`, which rebuilds and replaces the saved profile.
             Target::Profile { uuid, interface } => {
                 let uuid = uuid.to_string();
                 let mut config = ConnectByUuidConfig::default();
@@ -251,6 +261,9 @@ impl NetworkBackend for NmrsBackend {
                     .await
                     .map_err(AppError::from)
             }
+            // `nmrs::connect_vpn_by_uuid` is deprecated since 3.5.1 and simply
+            // delegates to `connect_by_uuid`, which activates saved WireGuard
+            // and OpenVPN profiles by UUID.
             Target::Vpn { uuid } => {
                 let uuid = uuid.to_string();
                 self.nm
@@ -263,11 +276,34 @@ impl NetworkBackend for NmrsBackend {
 
     async fn deactivate(&self, target: &Target) -> Result<(), AppError> {
         match target {
-            Target::Wifi { interface, .. } => self
-                .nm
-                .disconnect(interface.as_deref())
-                .await
-                .map_err(AppError::from),
+            Target::Wifi {
+                ssid, interface, ..
+            } => {
+                // Never blindly disconnect the interface: cancelling an
+                // activation that has not switched yet must leave the
+                // pre-existing connection alone. Only deactivate an active
+                // Wi-Fi connection that matches the attempted SSID (and
+                // interface, when known).
+                let snapshot = self.nm.snapshot().await.map_err(AppError::from)?;
+                let active = snapshot.active_connections.iter().find(|connection| {
+                    let nmrs::ActiveConnection::Wifi(wifi) = connection else {
+                        return false;
+                    };
+                    wifi_target_matches(
+                        ssid,
+                        interface.as_deref(),
+                        &wifi.ssid,
+                        wifi.interface.as_deref(),
+                    )
+                });
+                let Some(uuid) = active.and_then(active_connection_uuid) else {
+                    return Ok(());
+                };
+                self.nm
+                    .disconnect_by_uuid(&uuid.to_string())
+                    .await
+                    .map_err(AppError::from)
+            }
             Target::Profile { uuid, .. } | Target::Vpn { uuid } => self
                 .nm
                 .disconnect_by_uuid(&uuid.to_string())
@@ -378,15 +414,34 @@ fn device_state(state: &nmrs::DeviceState) -> DeviceState {
     }
 }
 
-fn active_connection_uuid(connection: &ActiveConnection) -> Uuid {
+fn active_connection_uuid(connection: &ActiveConnection) -> Option<Uuid> {
     let raw = match connection {
         ActiveConnection::Wired(wired) => &wired.uuid,
         ActiveConnection::Wifi(wifi) => &wifi.uuid,
         ActiveConnection::Vpn(vpn) => &vpn.uuid,
         ActiveConnection::Other(other) => &other.uuid,
-        _ => return Uuid::nil(),
+        _ => return None,
     };
-    Uuid::parse_str(raw).unwrap_or(Uuid::nil())
+    parse_active_uuid(raw)
+}
+
+/// Parse an active connection UUID, skipping malformed values instead of
+/// inventing the nil UUID (which would otherwise be passed to
+/// `disconnect_by_uuid`).
+fn parse_active_uuid(raw: &str) -> Option<Uuid> {
+    Uuid::parse_str(raw).ok()
+}
+
+/// Whether an active Wi-Fi connection corresponds to the target of an
+/// activation attempt.
+fn wifi_target_matches(
+    target_ssid: &str,
+    target_interface: Option<&str>,
+    active_ssid: &str,
+    active_interface: Option<&str>,
+) -> bool {
+    active_ssid == target_ssid
+        && target_interface.is_none_or(|interface| active_interface == Some(interface))
 }
 
 fn active_connection_name(connection: &ActiveConnection) -> Option<&str> {
@@ -490,4 +545,43 @@ fn active_link(connection: &ActiveConnection) -> ActiveLink {
 fn _assert_error_is_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<ConnectionError>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_active_uuid, wifi_target_matches};
+
+    #[test]
+    fn malformed_active_uuids_are_skipped() {
+        assert!(parse_active_uuid("not-a-uuid").is_none());
+        assert!(parse_active_uuid("").is_none());
+        assert!(parse_active_uuid("00000000-0000-0000-0000-000000000000").is_some());
+    }
+
+    #[test]
+    fn cancel_matches_only_the_attempted_wifi() {
+        // Still on the old network: leave it alone.
+        assert!(!wifi_target_matches(
+            "new-net",
+            Some("wlan0"),
+            "old-net",
+            Some("wlan0")
+        ));
+        // The attempted network is now active: deactivate it.
+        assert!(wifi_target_matches(
+            "new-net",
+            Some("wlan0"),
+            "new-net",
+            Some("wlan0")
+        ));
+        // Same SSID on a different radio must not match.
+        assert!(!wifi_target_matches(
+            "new-net",
+            Some("wlan0"),
+            "new-net",
+            Some("wlan1")
+        ));
+        // No interface constraint matches the SSID anywhere.
+        assert!(wifi_target_matches("new-net", None, "new-net", None));
+    }
 }

@@ -62,11 +62,20 @@ async fn main() -> color_eyre::Result<()> {
     let ui = Ui::new(theme);
 
     let mouse = config.ui.mouse;
-    if mouse && let Err(error) = execute!(io::stdout(), EnableMouseCapture) {
-        tracing::warn!(%error, "cannot enable mouse capture");
-    }
-    let _terminal_guard = TerminalGuard { mouse };
     let mut terminal = ratatui::init();
+    let mut mouse_active = false;
+    if mouse {
+        match execute!(io::stdout(), EnableMouseCapture) {
+            Ok(()) => mouse_active = true,
+            Err(error) => tracing::warn!(%error, "cannot enable mouse capture"),
+        }
+    }
+    let _terminal_guard = TerminalGuard {
+        mouse: mouse_active,
+    };
+    // `ratatui::init` installs a hook that restores the screen but not mouse
+    // capture. Chain it so a panic also stops mouse events from printing junk.
+    install_mouse_panic_hook(mouse_active);
     let mut input = EventStream::new();
     let mut ticker = interval(Duration::from_millis(250));
     ticker.tick().await;
@@ -77,13 +86,14 @@ async fn main() -> color_eyre::Result<()> {
 
     send_commands(&command_tx, app.startup_commands()).await;
 
+    let mut input_open = true;
     let control = loop {
         terminal.draw(|frame| ui.draw(frame, &app))?;
 
         let control = tokio::select! {
-            event = input.next() => {
-                if let Some(Ok(event)) = event {
-                    match event {
+            event = input.next(), if input_open => {
+                match event {
+                    Some(Ok(event)) => match event {
                         Event::Key(key) if key.kind == KeyEventKind::Press => {
                             if let Some(action) = keymap::map_key(&key, app.mode())
                                 && dispatch(&mut app, &command_tx, action).await
@@ -107,6 +117,15 @@ async fn main() -> color_eyre::Result<()> {
                             }
                         }
                         _ => {}
+                    },
+                    Some(Err(error)) => {
+                        tracing::warn!(%error, "terminal input stream failed");
+                        input_open = false;
+                    }
+                    None => {
+                        // Avoid a 100% CPU busy loop when stdin closes.
+                        tracing::debug!("terminal input stream ended");
+                        input_open = false;
                     }
                 }
                 ControlFlow::Continue
@@ -190,6 +209,18 @@ fn init_logging(verbose: u8) -> Option<WorkerGuard> {
         .with_env_filter(filter)
         .try_init();
     Some(guard)
+}
+
+/// Chain onto the hook installed by `ratatui::init` and disable mouse capture.
+fn install_mouse_panic_hook(mouse: bool) {
+    if !mouse {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        previous(info);
+    }));
 }
 
 struct TerminalGuard {
