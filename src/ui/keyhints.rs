@@ -19,12 +19,14 @@ const SEPARATOR: &str = "   ";
 /// The single leading space before the first hint.
 const LEADING: &str = " ";
 
-pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
+/// Draw the hint bar. `details_shown` says whether this frame shows the inline
+/// details panel; the `e` hint is then dropped because the key only says so.
+pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect, details_shown: bool) {
     let theme = &ui.theme;
     if area.height == 0 {
         return;
     }
-    let hints = fit_hints(&hints(app.mode(), ui), area.width);
+    let hints = fit_hints(&hints(app.mode(), ui, details_shown), area.width);
     let mut spans = vec![Span::raw(LEADING)];
     for (index, hint) in hints.iter().enumerate() {
         if index > 0 {
@@ -107,23 +109,16 @@ fn fit_hints(hints: &[Hint], width: u16) -> Vec<Hint> {
         .collect()
 }
 
-fn hints(mode: &Mode, ui: &Ui) -> Vec<Hint> {
+fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
     let enter = if ui.theme.ascii { "Enter" } else { "⏎" };
     match mode {
-        Mode::Browse(_) => vec![
-            hint("?", "help", 11),
-            hint(enter, "connect", 10),
-            hint("d", "disconnect", 9),
-            hint("x", "forget", 6),
-            hint("a", "autoconnect", 3),
-            hint("R", "edit", 5),
-            hint("H", "add hidden", 4),
-            hint("w", "wi-fi", 1),
-            hint("r", "rescan", 2),
-            hint("/", "filter", 8),
-            hint("e", "details", 7),
-            hint("q", "quit", 0),
-        ],
+        Mode::Browse(_) => {
+            let mut browse = browse_hints(enter);
+            if details_shown {
+                browse.retain(|hint| hint.key != "e");
+            }
+            browse
+        }
         Mode::Filter(_) => vec![
             hint(enter, "apply", 2),
             hint("Esc", "cancel", 1),
@@ -155,6 +150,24 @@ fn hints(mode: &Mode, ui: &Ui) -> Vec<Hint> {
         }
         Mode::Details(_) | Mode::Help(_) => vec![hint("Esc", "close", 0)],
     }
+}
+
+/// Browse-mode hints in display order, each with its fitting priority.
+fn browse_hints(enter: &'static str) -> Vec<Hint> {
+    vec![
+        hint("?", "help", 11),
+        hint(enter, "connect", 10),
+        hint("d", "disconnect", 9),
+        hint("x", "forget", 6),
+        hint("a", "autoconnect", 3),
+        hint("R", "edit", 5),
+        hint("H", "add hidden", 4),
+        hint("w", "wi-fi", 1),
+        hint("r", "rescan", 2),
+        hint("/", "filter", 8),
+        hint("e", "details", 7),
+        hint("q", "quit", 0),
+    ]
 }
 
 #[cfg(test)]
@@ -250,7 +263,7 @@ mod tests {
         use crate::ui::Ui;
 
         let ui = Ui::new(Theme::new(false, false, false));
-        let list = super::hints(&Mode::Browse(Browse::new()), &ui);
+        let list = super::hints(&Mode::Browse(Browse::new()), &ui, false);
         for width in 0..=120u16 {
             let chosen = fit_hints(&list, width);
             assert!(
@@ -267,8 +280,23 @@ mod tests {
         use crate::ui::Ui;
 
         let ui = Ui::new(Theme::new(false, false, true));
-        let list = super::hints(&Mode::Browse(Browse::new()), &ui);
+        let list = super::hints(&Mode::Browse(Browse::new()), &ui, false);
         assert!(list.iter().any(|hint| hint.key == "Enter"));
         assert!(!list.iter().any(|hint| hint.key == "⏎"));
+    }
+
+    #[test]
+    fn details_hint_is_dropped_while_the_panel_is_shown() {
+        use crate::state::mode::{Browse, Mode};
+        use crate::theme::Theme;
+        use crate::ui::Ui;
+
+        let ui = Ui::new(Theme::new(false, false, false));
+        let mode = Mode::Browse(Browse::new());
+        let hidden = super::hints(&mode, &ui, false);
+        let shown = super::hints(&mode, &ui, true);
+        assert!(hidden.iter().any(|hint| hint.key == "e"));
+        assert!(!shown.iter().any(|hint| hint.key == "e"));
+        assert_eq!(shown.len(), hidden.len() - 1);
     }
 }

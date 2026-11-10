@@ -41,7 +41,8 @@ impl Ui {
         tabline::draw(frame, app, self, rects.tabline);
         devices::draw(frame, app, self, rects.sidebar);
         statusline::draw(frame, app, self, rects.statusline);
-        keyhints::draw(frame, app, self, rects.keyhints);
+        let details_shown = !matches!(frame_layout.details, layout::DetailsPlacement::Hidden);
+        keyhints::draw(frame, app, self, rects.keyhints, details_shown);
 
         let (list_area, panel_area) = match frame_layout.details {
             layout::DetailsPlacement::Hidden => (rects.main, None),
