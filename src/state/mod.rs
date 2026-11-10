@@ -2,6 +2,7 @@
 
 pub mod connect;
 pub mod data;
+pub mod form;
 pub mod mode;
 pub mod nav;
 pub mod scan;

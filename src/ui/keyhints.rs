@@ -133,6 +133,18 @@ const CONFIRM_HINT_ORDER: &[&str] = &["confirm", "cancel"];
 const FAILED_HINT_ORDER: &[&str] = &["retry", "close"];
 const IN_FLIGHT_HINT_ORDER: &[&str] = &["cancel"];
 const OVERLAY_HINT_ORDER: &[&str] = &["close"];
+const FORM_HINT_ORDER: &[&str] = &[
+    "save",
+    "close",
+    "edit_field",
+    "next_field",
+    "prev_field",
+    "toggle",
+    "cycle_next",
+    "cycle_prev",
+    "top",
+    "bottom",
+];
 
 fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
     let ascii = ui.theme.ascii;
@@ -184,6 +196,9 @@ fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
             } else {
                 vec![hint(enter, "save", 1), hint("Esc", "cancel", 0)]
             }
+        }
+        Mode::ProfileEditor(_) => {
+            ordered_hints(keymap.bindings(Context::Form), FORM_HINT_ORDER, ascii)
         }
         Mode::Details(_) | Mode::Help(_) => {
             ordered_hints(keymap.bindings(Context::Overlay), OVERLAY_HINT_ORDER, ascii)

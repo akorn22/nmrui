@@ -3,6 +3,7 @@
 pub mod columns;
 pub mod details;
 pub mod devices;
+pub mod form;
 pub mod keyhints;
 pub mod layout;
 pub mod list;

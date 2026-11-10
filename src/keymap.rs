@@ -151,18 +151,20 @@ pub enum Context {
     Overlay,
     InFlight,
     Editor,
+    Form,
     AgentPrompt,
 }
 
 impl Context {
     /// All contexts, in conflict-resolution order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Browse,
         Self::Confirm,
         Self::Failed,
         Self::Overlay,
         Self::InFlight,
         Self::Editor,
+        Self::Form,
         Self::AgentPrompt,
     ];
 
@@ -176,6 +178,7 @@ impl Context {
             Self::Overlay => "overlay",
             Self::InFlight => "in_flight",
             Self::Editor => "editor",
+            Self::Form => "form",
             Self::AgentPrompt => "agent_prompt",
         }
     }
@@ -196,6 +199,7 @@ impl Context {
             Self::Overlay => &OVERLAY_COMMANDS,
             Self::InFlight => &IN_FLIGHT_COMMANDS,
             Self::Editor => &EDITOR_COMMANDS,
+            Self::Form => &FORM_COMMANDS,
             Self::AgentPrompt => &AGENT_PROMPT_COMMANDS,
         }
     }
@@ -208,7 +212,8 @@ impl Context {
             Self::Overlay => 3,
             Self::InFlight => 4,
             Self::Editor => 5,
-            Self::AgentPrompt => 6,
+            Self::Form => 6,
+            Self::AgentPrompt => 7,
         }
     }
 }
@@ -491,6 +496,79 @@ static EDITOR_COMMANDS: [CommandSpec; 2] = [
     },
 ];
 
+static FORM_COMMANDS: [CommandSpec; 10] = [
+    CommandSpec {
+        name: "next_field",
+        action: Action::NextField,
+        help: Some("next / previous field"),
+        hint: Some(hint("next field", 8)),
+        default_chords: &["j", "Down", "Tab"],
+    },
+    CommandSpec {
+        name: "prev_field",
+        action: Action::PrevField,
+        help: Some("previous field"),
+        hint: Some(hint("previous field", 7)),
+        default_chords: &["k", "Up", "shift+tab"],
+    },
+    CommandSpec {
+        name: "edit_field",
+        action: Action::EditField,
+        help: Some("edit text field"),
+        hint: Some(hint("edit", 6)),
+        default_chords: &["Enter", "i"],
+    },
+    CommandSpec {
+        name: "toggle",
+        action: Action::ToggleField,
+        help: Some("toggle / cycle field"),
+        hint: Some(hint("toggle", 5)),
+        default_chords: &["Space"],
+    },
+    CommandSpec {
+        name: "cycle_next",
+        action: Action::CycleField(1),
+        help: Some("next / previous choice"),
+        hint: Some(hint("next choice", 4)),
+        default_chords: &["l", "Right"],
+    },
+    CommandSpec {
+        name: "cycle_prev",
+        action: Action::CycleField(-1),
+        help: Some("previous choice"),
+        hint: Some(hint("previous choice", 3)),
+        default_chords: &["h", "Left"],
+    },
+    CommandSpec {
+        name: "save",
+        action: Action::SaveProfile,
+        help: Some("save profile"),
+        hint: Some(hint("save", 10)),
+        default_chords: &["ctrl+s", "w"],
+    },
+    CommandSpec {
+        name: "close",
+        action: Action::Escape,
+        help: Some("close (twice if edited)"),
+        hint: Some(hint("close", 9)),
+        default_chords: &["Esc", "q"],
+    },
+    CommandSpec {
+        name: "top",
+        action: Action::Top,
+        help: Some("first field"),
+        hint: Some(hint("top", 2)),
+        default_chords: &["g"],
+    },
+    CommandSpec {
+        name: "bottom",
+        action: Action::Bottom,
+        help: Some("last field"),
+        hint: Some(hint("bottom", 1)),
+        default_chords: &["G"],
+    },
+];
+
 static AGENT_PROMPT_COMMANDS: [CommandSpec; 1] = [CommandSpec {
     name: "toggle_remember",
     action: Action::ToggleRemember,
@@ -587,6 +665,37 @@ static BROWSE_HELP_ROWS: [HelpRowSpec; 17] = [
     },
 ];
 
+static FORM_HELP_ROWS: [HelpRowSpec; 7] = [
+    HelpRowSpec {
+        commands: &["next_field", "prev_field"],
+        layout: RowLayout::Parallel,
+    },
+    HelpRowSpec {
+        commands: &["edit_field"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
+        commands: &["toggle"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
+        commands: &["cycle_next", "cycle_prev"],
+        layout: RowLayout::Parallel,
+    },
+    HelpRowSpec {
+        commands: &["save"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
+        commands: &["close"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
+        commands: &["top", "bottom"],
+        layout: RowLayout::Parallel,
+    },
+];
+
 /// One context's commands with their active chords.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bindings {
@@ -656,11 +765,21 @@ impl Bindings {
             .map(|entry| entry.spec)
     }
 
-    /// Rows of the help overlay, using the active chords.
+    /// Rows of the browse help overlay, using the active chords.
     #[must_use]
     pub fn help_rows(&self, ascii: bool) -> Vec<(String, &'static str)> {
-        BROWSE_HELP_ROWS
-            .iter()
+        self.help_rows_for(Context::Browse, ascii)
+    }
+
+    /// Rows of a context's help overlay, using its active chords.
+    #[must_use]
+    pub fn help_rows_for(&self, context: Context, ascii: bool) -> Vec<(String, &'static str)> {
+        let rows: &[HelpRowSpec] = match context {
+            Context::Browse => &BROWSE_HELP_ROWS,
+            Context::Form => &FORM_HELP_ROWS,
+            _ => return Vec::new(),
+        };
+        rows.iter()
             .filter_map(|row| self.help_row(row, ascii))
             .collect()
     }
@@ -966,6 +1085,18 @@ pub fn map_key(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Action> {
             }
             map_input(key)
         }
+        Mode::ProfileEditor(editor) => {
+            if editor.is_editing() {
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && let Some(action) = keymap.bindings(Context::Form).lookup(key)
+                {
+                    return Some(action);
+                }
+                map_input(key)
+            } else {
+                keymap.bindings(Context::Form).lookup(key)
+            }
+        }
         Mode::Details(_) | Mode::Help(_) => keymap.bindings(Context::Overlay).lookup(key),
     }
 }
@@ -997,6 +1128,7 @@ mod tests {
     use crate::action::SecretRequestId;
     use crate::nm::{AppError, Target};
     use crate::state::connect::{AttemptId, Flow, Remember, RetryPlan};
+    use crate::state::form::ProfileEditor;
     use crate::state::mode::{Browse, ConfirmForget, ConnectionEditor, Details, Filter, Help};
     use uuid::Uuid;
 
@@ -1187,6 +1319,7 @@ mod tests {
                     old_map_input(key)
                 }
             }
+            Mode::ProfileEditor(_) => None,
             Mode::Details(_) => match key.code {
                 KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => Some(Action::Escape),
                 _ => None,
@@ -1304,6 +1437,160 @@ mod tests {
         );
         assert_eq!(
             map_key(&press(KeyCode::Char('e')), &help, &keymap),
+            Some(Action::Escape)
+        );
+    }
+
+    fn profile_editor() -> ProfileEditor {
+        let raw = crate::nm::RawSettings::new();
+        let settings = crate::nm::profile::parse(&raw).settings;
+        ProfileEditor::new(Uuid::nil(), raw, settings, Browse::new())
+    }
+
+    #[test]
+    fn form_context_has_the_default_chords() {
+        let keymap = Keymap::default();
+        let form = keymap.bindings(Context::Form);
+        assert_eq!(
+            form.chords("next_field"),
+            Some(
+                &[
+                    Chord::parse("j").unwrap(),
+                    Chord::parse("Down").unwrap(),
+                    Chord::parse("Tab").unwrap(),
+                ][..]
+            )
+        );
+        assert_eq!(
+            form.chords("prev_field"),
+            Some(
+                &[
+                    Chord::parse("k").unwrap(),
+                    Chord::parse("Up").unwrap(),
+                    Chord::parse("shift+tab").unwrap(),
+                ][..]
+            )
+        );
+        assert_eq!(
+            form.chords("edit_field"),
+            Some(&[Chord::parse("Enter").unwrap(), Chord::parse("i").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("toggle"),
+            Some(&[Chord::parse("Space").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("cycle_next"),
+            Some(&[Chord::parse("l").unwrap(), Chord::parse("Right").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("cycle_prev"),
+            Some(&[Chord::parse("h").unwrap(), Chord::parse("Left").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("save"),
+            Some(&[Chord::parse("ctrl+s").unwrap(), Chord::parse("w").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("close"),
+            Some(&[Chord::parse("Esc").unwrap(), Chord::parse("q").unwrap()][..])
+        );
+        assert_eq!(form.chords("top"), Some(&[Chord::parse("g").unwrap()][..]));
+        assert_eq!(
+            form.chords("bottom"),
+            Some(&[Chord::parse("G").unwrap()][..])
+        );
+    }
+
+    #[test]
+    fn form_help_rows_are_generated() {
+        let keymap = Keymap::default();
+        let rows = keymap
+            .bindings(Context::Form)
+            .help_rows_for(Context::Form, false);
+        assert!(
+            rows.iter().any(
+                |(keys, description)| keys == "j / k, ↓ / ↑, Tab / Shift-Tab"
+                    && *description == "next / previous field"
+            ),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|(keys, description)| keys == "⏎ / i" && *description == "edit text field"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|(keys, description)| keys == "Ctrl-s / w" && *description == "save profile"),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|(keys, description)| keys == "Esc / q"
+                && *description == "close (twice if edited)"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn form_keys_are_typed_while_editing_a_field() {
+        let keymap = Keymap::default();
+        let mut editor = profile_editor();
+        editor.begin_edit();
+        let mode = Mode::ProfileEditor(editor);
+        assert_eq!(
+            map_key(&press(KeyCode::Char('j')), &mode, &keymap),
+            Some(Action::Char('j'))
+        );
+        assert_eq!(map_key(&press(KeyCode::Tab), &mode, &keymap), None);
+        assert_eq!(
+            map_key(&press(KeyCode::Enter), &mode, &keymap),
+            Some(Action::Enter)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Esc), &mode, &keymap),
+            Some(Action::Escape)
+        );
+    }
+
+    #[test]
+    fn form_keys_are_commands_while_navigating() {
+        let keymap = Keymap::default();
+        let mode = Mode::ProfileEditor(profile_editor());
+        assert_eq!(
+            map_key(&press(KeyCode::Char('j')), &mode, &keymap),
+            Some(Action::NextField)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('k')), &mode, &keymap),
+            Some(Action::PrevField)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Enter), &mode, &keymap),
+            Some(Action::EditField)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char(' ')), &mode, &keymap),
+            Some(Action::ToggleField)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('l')), &mode, &keymap),
+            Some(Action::CycleField(1))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('h')), &mode, &keymap),
+            Some(Action::CycleField(-1))
+        );
+        assert_eq!(
+            map_key(
+                &press_with(KeyCode::Char('s'), KeyModifiers::CONTROL),
+                &mode,
+                &keymap
+            ),
+            Some(Action::SaveProfile)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Esc), &mode, &keymap),
             Some(Action::Escape)
         );
     }

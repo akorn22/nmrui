@@ -27,8 +27,13 @@ pub enum ToastLevel {
     Info,
 }
 
+/// Identifies a queued toast so it can be dismissed early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToastId(u64);
+
 #[derive(Debug, Clone)]
 pub struct Toast {
+    id: ToastId,
     text: String,
     level: ToastLevel,
     expires: Instant,
@@ -49,18 +54,29 @@ impl Toast {
 #[derive(Debug, Default)]
 pub struct Toasts {
     items: VecDeque<Toast>,
+    next_id: u64,
 }
 
 impl Toasts {
-    pub fn push(&mut self, text: impl Into<String>, level: ToastLevel, now: Instant) {
+    /// Queue a toast and return its id so it can be dismissed early.
+    pub fn push(&mut self, text: impl Into<String>, level: ToastLevel, now: Instant) -> ToastId {
+        let id = ToastId(self.next_id);
+        self.next_id = self.next_id.wrapping_add(1);
         if self.items.len() >= MAX_TOASTS {
             self.items.pop_front();
         }
         self.items.push_back(Toast {
+            id,
             text: text.into(),
             level,
             expires: now + TOAST_TTL,
         });
+        id
+    }
+
+    /// Remove a toast from the queue, if it has not expired yet.
+    pub fn dismiss(&mut self, id: ToastId) {
+        self.items.retain(|toast| toast.id != id);
     }
 
     pub fn tick(&mut self, now: Instant) {
@@ -159,4 +175,38 @@ fn draw_toast(frame: &mut Frame, toast: &Toast, theme: &Theme, area: Rect) {
         Span::styled(toast.text.clone(), Style::default().fg(theme.fg())),
     ]);
     frame.render_widget(Paragraph::new(line), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToastLevel, Toasts};
+    use std::time::Instant;
+
+    #[test]
+    fn dismiss_removes_only_the_matching_toast() {
+        let now = Instant::now();
+        let mut toasts = Toasts::default();
+        let loading = toasts.push("Loading…", ToastLevel::Info, now);
+        let _warning = toasts.push("A warning", ToastLevel::Warning, now);
+
+        toasts.dismiss(loading);
+
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(
+            toasts.iter().next().map(|toast| toast.text()),
+            Some("A warning")
+        );
+    }
+
+    #[test]
+    fn dismiss_after_the_toast_expired_is_a_no_op() {
+        let now = Instant::now();
+        let mut toasts = Toasts::default();
+        let loading = toasts.push("Loading…", ToastLevel::Info, now);
+        toasts.tick(now + super::TOAST_TTL);
+
+        toasts.dismiss(loading);
+
+        assert!(toasts.is_empty());
+    }
 }

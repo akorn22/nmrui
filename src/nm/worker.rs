@@ -192,6 +192,26 @@ async fn handle_command<B: NetworkBackend>(
                 refresh(backend, event_tx).await;
             }
         }
+        Command::LoadProfile { uuid } => {
+            let result = backend.profile_settings(uuid).await;
+            send(event_tx, BackendEvent::ProfileLoaded { uuid, result }).await;
+        }
+        Command::UpdateProfile { uuid, map } => {
+            let name = crate::nm::profile::parse(&map).settings.connection.id;
+            let result = backend.update_profile(uuid, map).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::UpdateProfile { name },
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                refresh(backend, event_tx).await;
+            }
+        }
         Command::Forget { target } => {
             let result = backend.forget(&target).await;
             let ok = result.is_ok();

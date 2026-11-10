@@ -1,0 +1,28 @@
+---
+source: tests/render.rs
+expression: "render(&app, 80, 24, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ ╭ Profile · nmru-fixture-eth ──────────────────────────────────────────────╮─╮
+│ │── General ───────────────────────────────────────────────────────────────│󰄬│
+│ │   Name                  nmru-fixture-eth                                 │ │
+│─│   Interface             nmrufx0                                          │ │
+│ │   Autoconnect           off                                              │ │
+│ │   Priority              5                                                │ │
+│ │── Ethernet ──────────────────────────────────────────────────────────────│ │
+│ │   MTU                   1400                                             │ │
+│ │   MAC                   02:00:00:00:00:01                                │ │
+│ │── IPv4 ──────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                           │ │
+│ │   Addresses             192.168.50.10/24, 10.0.0.5/8                     │ │
+│ │   Gateway               192.168.50.1                                     │ │
+│ │   DNS                   1.1.1.1, 9.9.9.9                                 │ │
+│ │   Search domains        example.org                                      │ │
+│ │   Routes                172.16.0.0/12 192.168.50.254 100                 │ │
+│ │   Ignore automatic DNS  on                                               │ │
+│ │── IPv6 ──────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                           │ │
+│ │   Addresses             fd00::10/64                                      │ │
+╰─│   Gateway               fd00::1                                          │─╯
+ E╰──────────────────────────────────────────────────────────────────────────╯
+ Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field

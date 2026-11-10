@@ -204,6 +204,7 @@ pub fn app_with_agent_owned_office() -> App {
     App::with_data(data, &Config::default())
 }
 
+#[allow(dead_code)]
 pub fn select_wifi(app: &mut App, ssid: &str) {
     let networks = app.visible_networks();
     let index = networks

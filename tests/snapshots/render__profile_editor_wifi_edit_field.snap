@@ -1,0 +1,34 @@
+---
+source: tests/render.rs
+expression: "render(&app, 100, 30, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ ╭ Profile · nmru-fixture-wifi ─────────────────────────────────────────────────────────────────╮─╮
+│ │── General ───────────────────────────────────────────────────────────────────────────────────│󰄬│
+│ │   Name                  nmru-fixture-wifi                                                    │ │
+│─│   Interface             nmrufx1                                                              │ │
+│ │   Autoconnect           off                                                                  │ │
+│ │   Priority              0                                                                    │ │
+│ │── Wi-Fi ─────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   SSID                   Fixture Net▏                                                        │ │
+│ │   Hidden                on                                                                   │ │
+│ │   Band                  5 GHz (a)                                                            │ │
+│ │   BSSID                 02:00:00:00:00:02                                                    │ │
+│ │   MAC                   random                                                               │ │
+│ │   MTU                                                                                        │ │
+│ │── Security ──────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Key management        sae                                                                  │ │
+│ │   Password storage      Wallet                                                               │ │
+│ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                auto                                                                 │ │
+│ │   Addresses                                                                                  │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                   192.168.1.53                                                         │ │
+│ │   Search domains                                                                             │ │
+│ │   Routes                                                                                     │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                disabled                                                             │ │
+╰─│   Addresses                                                                                  │─╯
+ E╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+ Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Space toggle   l next choice

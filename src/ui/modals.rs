@@ -67,6 +67,7 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
         }
         Mode::ConfirmForget(confirm) => draw_confirm(frame, ui, area, confirm.name()),
         Mode::Editor(editor) => draw_editor(frame, ui, area, editor),
+        Mode::ProfileEditor(editor) => crate::ui::form::draw(frame, ui, area, editor),
         Mode::Details(details) => draw_details(frame, ui, area, details),
         Mode::Help(_) => draw_help(frame, ui, area),
     }
@@ -678,7 +679,11 @@ fn key_footer(ui: &Ui, context: Context, parts: &[(&str, &str)]) -> String {
         .join("    ")
 }
 
-fn modal_block<'a>(title: String, color: ratatui::style::Color, theme: &Theme) -> Block<'a> {
+pub(crate) fn modal_block<'a>(
+    title: String,
+    color: ratatui::style::Color,
+    theme: &Theme,
+) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -690,7 +695,7 @@ fn modal_block<'a>(title: String, color: ratatui::style::Color, theme: &Theme) -
         )))
 }
 
-fn draw_shadow_and_clear(frame: &mut Frame, rect: Rect, theme: &Theme) {
+pub(crate) fn draw_shadow_and_clear(frame: &mut Frame, rect: Rect, theme: &Theme) {
     // The shadow is the one-cell strip to the right of the modal and the
     // one-row strip below it, offset by one cell as before. Only the background
     // is set, so the symbols and foregrounds underneath stay visible.
@@ -778,7 +783,7 @@ fn wrap_rows(text: &str, width: u16) -> u16 {
     rows
 }
 
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     Rect::new(
@@ -789,7 +794,7 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-fn input_line<'a>(
+pub(crate) fn input_line<'a>(
     value: &str,
     cursor: usize,
     width: usize,

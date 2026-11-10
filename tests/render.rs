@@ -2,12 +2,17 @@
 
 mod common;
 
+#[path = "support/settings.rs"]
+mod settings;
+
 use std::time::Instant;
 
 use insta::assert_snapshot;
 use nmru::{
     action::{Action, BackendEvent, SecretRequestId},
     app::App,
+    nm::RawSettings,
+    state::form::FieldKey,
     theme::{self, Theme},
     ui::Ui,
 };
@@ -54,6 +59,26 @@ fn buffer_to_string(buffer: &Buffer) -> String {
 
 fn dispatch(app: &mut App, action: Action) {
     app.dispatch(action, Instant::now());
+}
+
+fn open_profile_editor(app: &mut App, uuid: Uuid, fixture: &str) -> RawSettings {
+    let raw = settings::load(fixture);
+    dispatch(app, Action::EditConnection);
+    app.handle_backend_event(
+        BackendEvent::ProfileLoaded {
+            uuid,
+            result: Ok(raw.clone()),
+        },
+        Instant::now(),
+    );
+    raw
+}
+
+fn form_editor(app: &mut App) -> &mut nmru::state::form::ProfileEditor {
+    match app.mode_mut() {
+        nmru::state::mode::Mode::ProfileEditor(editor) => editor,
+        _ => panic!("expected profile editor"),
+    }
 }
 
 #[test]
@@ -135,11 +160,47 @@ fn hidden_wifi_existing_profile_hides_security_choice() {
 #[test]
 fn rename_modal() {
     let mut app = app();
-    select_saved(&mut app, "office");
+    select_saved(&mut app, "wg-home");
     dispatch(&mut app, Action::EditConnection);
     let rendered = render(&app, WIDTH, HEIGHT, false);
     assert!(rendered.contains("Edit saved profile"));
-    assert!(rendered.contains("office"));
+    assert!(rendered.contains("wg-home"));
+}
+
+#[test]
+fn profile_editor_ethernet() {
+    let mut app = app();
+    select_saved(&mut app, "Wired connection 1");
+    open_profile_editor(&mut app, common::WIRED, "ethernet-static.json");
+    assert_snapshot!(render(&app, 100, 30, false));
+}
+
+#[test]
+fn profile_editor_wifi_edit_field() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    open_profile_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+    form_editor(&mut app).set_cursor(FieldKey::WifiSsid);
+    dispatch(&mut app, Action::EditField);
+    assert_snapshot!(render(&app, 100, 30, false));
+}
+
+#[test]
+fn profile_editor_wifi_error() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    open_profile_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+    form_editor(&mut app).set_text(FieldKey::WifiMtu, "not-a-number");
+    dispatch(&mut app, Action::SaveProfile);
+    assert_snapshot!(render(&app, 100, 30, false));
+}
+
+#[test]
+fn profile_editor_hint_bar_keeps_save_and_close() {
+    let mut app = app();
+    select_saved(&mut app, "Wired connection 1");
+    open_profile_editor(&mut app, common::WIRED, "ethernet-static.json");
+    assert_snapshot!(render(&app, 80, 24, false));
 }
 
 #[test]

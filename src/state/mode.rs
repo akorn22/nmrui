@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::action::Command;
 use crate::nm::{SecurityKind, Target};
 use crate::state::connect::ConnectFlow;
+use crate::state::form::ProfileEditor;
 
 /// The normal browsing state. A filter may persist after its overlay closes.
 #[derive(Debug, Clone)]
@@ -434,6 +435,11 @@ impl Help {
 }
 
 /// Exactly one interaction mode is active at a time.
+///
+/// The profile editor is the largest variant, but it is a mode in its own
+/// right and is moved around as a whole; boxing it would only add indirection
+/// to the one place that needs it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Mode {
     Browse(Browse),
@@ -441,6 +447,7 @@ pub enum Mode {
     Connect(ConnectFlow),
     ConfirmForget(ConfirmForget),
     Editor(ConnectionEditor),
+    ProfileEditor(ProfileEditor),
     Details(Details),
     Help(Help),
 }
@@ -458,6 +465,7 @@ impl Mode {
             Self::Connect(ConnectFlow::Failed(_)) => "FAILED",
             Self::ConfirmForget(_) => "CONFIRM",
             Self::Editor(editor) => editor.kind().label(),
+            Self::ProfileEditor(_) => "EDIT",
             Self::Details(_) => "DETAILS",
             Self::Help(_) => "HELP",
         }
@@ -472,7 +480,7 @@ impl Mode {
                 | Self::Connect(ConnectFlow::NeedPassword(_))
                 | Self::Connect(ConnectFlow::AgentPassword(_))
                 | Self::Editor(_)
-        )
+        ) || matches!(self, Self::ProfileEditor(editor) if editor.is_editing())
     }
 
     /// The filter inherited from the mode underneath any overlay.
@@ -484,6 +492,7 @@ impl Mode {
             Self::Connect(_) => None,
             Self::ConfirmForget(confirm) => confirm.return_to.filter(),
             Self::Editor(editor) => editor.filter(),
+            Self::ProfileEditor(editor) => editor.filter(),
             Self::Details(details) => details.return_to.filter(),
             Self::Help(help) => help.return_to.filter(),
         }

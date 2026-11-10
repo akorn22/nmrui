@@ -9,17 +9,18 @@ use crate::action::{
 use crate::config::Config;
 use crate::nm::{
     AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
-    WifiNetwork,
+    WifiNetwork, profile,
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, Remember, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
+use crate::state::form::ProfileEditor;
 use crate::state::mode::{
     Browse, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
 };
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
 use crate::ui::layout::{self, DetailsPlacement};
-use crate::ui::toasts::{MAX_TOASTS, ToastLevel, Toasts};
+use crate::ui::toasts::{MAX_TOASTS, ToastId, ToastLevel, Toasts};
 use ratatui::layout::Rect;
 use tui_input::InputRequest;
 use uuid::Uuid;
@@ -47,6 +48,10 @@ pub struct App {
     started: bool,
     /// Whether the wallet reported itself locked or unavailable this run.
     store_unavailable: bool,
+    /// The profile whose settings are currently being loaded, if any.
+    pending_profile: Option<Uuid>,
+    /// The "Loading …" toast for the profile being loaded, if it is still shown.
+    pending_profile_toast: Option<ToastId>,
 }
 
 impl App {
@@ -67,6 +72,8 @@ impl App {
             next_attempt: 0,
             started: false,
             store_unavailable: false,
+            pending_profile: None,
+            pending_profile_toast: None,
         }
     }
 
@@ -91,6 +98,11 @@ impl App {
     #[must_use]
     pub fn mode(&self) -> &Mode {
         &self.mode
+    }
+
+    /// Mutable access to the active mode, for embedding and tests.
+    pub fn mode_mut(&mut self) -> &mut Mode {
+        &mut self.mode
     }
 
     /// Details to show inline, or `None` when the inline panel does not apply
@@ -173,6 +185,9 @@ impl App {
             BackendEvent::OperationResult { operation, result } => {
                 self.apply_operation_result(operation, result, now)
             }
+            BackendEvent::ProfileLoaded { uuid, result } => {
+                self.apply_profile_loaded(uuid, result, now)
+            }
             BackendEvent::SecretRequested {
                 request,
                 connection,
@@ -248,6 +263,52 @@ impl App {
             return Vec::new();
         }
         self.mode = Mode::Connect(ConnectFlow::InFlight(flow.cancelled()));
+        Vec::new()
+    }
+
+    /// A saved profile's settings arrived: parse them and open the editor.
+    fn apply_profile_loaded(
+        &mut self,
+        uuid: Uuid,
+        result: Result<crate::nm::RawSettings, AppError>,
+        now: Instant,
+    ) -> Vec<Command> {
+        if self.pending_profile != Some(uuid) {
+            return Vec::new();
+        }
+        self.pending_profile = None;
+        if let Some(id) = self.pending_profile_toast.take() {
+            self.toasts.dismiss(id);
+        }
+
+        let raw = match result {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.toast(
+                    format!("Could not load profile: {error}"),
+                    ToastLevel::Error,
+                    now,
+                );
+                return Vec::new();
+            }
+        };
+
+        let parsed = profile::parse(&raw);
+        if !parsed.warnings.is_empty() {
+            self.toast(
+                "Some profile settings could not be read; using defaults",
+                ToastLevel::Warning,
+                now,
+            );
+        }
+
+        let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
+        self.mode = match mode {
+            Mode::Browse(browse) => {
+                Mode::ProfileEditor(ProfileEditor::new(uuid, raw, parsed.settings, browse))
+            }
+            other => other,
+        };
         Vec::new()
     }
 
@@ -522,6 +583,10 @@ impl App {
                 Ok(()) => self.toast("Profile renamed", ToastLevel::Success, now),
                 Err(error) => self.toast(format!("Rename failed: {error}"), ToastLevel::Error, now),
             },
+            Operation::UpdateProfile { name } => match result {
+                Ok(()) => self.toast(format!("Saved {name}"), ToastLevel::Success, now),
+                Err(error) => self.toast(format!("Save failed: {error}"), ToastLevel::Error, now),
+            },
             Operation::Cancel => {
                 if let Err(error) = result {
                     self.toast(
@@ -537,6 +602,16 @@ impl App {
 
     fn toast(&mut self, text: impl Into<String>, level: ToastLevel, now: Instant) {
         self.toasts.push(text, level, now);
+    }
+
+    /// Queue a toast and return its id, for callers that may dismiss it later.
+    fn toast_with_id(
+        &mut self,
+        text: impl Into<String>,
+        level: ToastLevel,
+        now: Instant,
+    ) -> ToastId {
+        self.toasts.push(text, level, now)
     }
 
     /// Show config and theme warnings as warning toasts after startup.
@@ -590,6 +665,9 @@ impl App {
                 self.dispatch_confirm(confirm, action, now, &mut commands)
             }
             Mode::Editor(editor) => self.dispatch_editor(editor, action, now, &mut commands),
+            Mode::ProfileEditor(editor) => {
+                self.dispatch_profile_editor(editor, action, now, &mut commands)
+            }
             Mode::Details(details) => match action {
                 Action::Escape => details.close(),
                 _ => Mode::Details(details),
@@ -738,6 +816,19 @@ impl App {
             }
             Action::EditConnection => {
                 if let Some((uuid, _, name)) = self.selected_autoconnect_target() {
+                    let editable = self.data.find_saved_uuid(uuid).is_some_and(|profile| {
+                        matches!(profile.kind, SavedKind::Wifi { .. } | SavedKind::Ethernet)
+                    });
+                    if editable {
+                        self.pending_profile = Some(uuid);
+                        commands.push(Command::LoadProfile { uuid });
+                        self.pending_profile_toast = Some(self.toast_with_id(
+                            format!("Loading {name}…"),
+                            ToastLevel::Info,
+                            now,
+                        ));
+                        return Mode::Browse(browse);
+                    }
                     return Mode::Editor(ConnectionEditor::edit_saved(uuid, name, browse));
                 }
                 self.toast(
@@ -1057,6 +1148,101 @@ impl App {
             }
             _ => Mode::Editor(editor),
         }
+    }
+
+    fn dispatch_profile_editor(
+        &mut self,
+        mut editor: ProfileEditor,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        if editor.is_editing() {
+            match action {
+                Action::Enter => editor.commit_edit(),
+                Action::Escape => editor.cancel_edit(),
+                Action::Char(character) => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::InsertChar(character));
+                    }
+                }
+                Action::Backspace => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::DeletePrevChar);
+                    }
+                }
+                Action::Delete => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::DeleteNextChar);
+                    }
+                }
+                Action::Left => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::GoToPrevChar);
+                    }
+                }
+                Action::Right => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::GoToNextChar);
+                    }
+                }
+                Action::Home => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::GoToStart);
+                    }
+                }
+                Action::End => {
+                    if let Some(input) = editor.input_mut() {
+                        input.handle(InputRequest::GoToEnd);
+                    }
+                }
+                _ => {}
+            }
+            return Mode::ProfileEditor(editor);
+        }
+
+        match action {
+            Action::Escape => {
+                if editor.is_dirty() {
+                    if editor.close_armed() {
+                        self.toast("Profile edit discarded", ToastLevel::Info, now);
+                        return editor.into_mode();
+                    }
+                    editor.arm_close();
+                    self.toast(
+                        "unsaved changes — press again to discard",
+                        ToastLevel::Warning,
+                        now,
+                    );
+                } else {
+                    return editor.into_mode();
+                }
+            }
+            Action::NextField => editor.next_field(),
+            Action::PrevField => editor.prev_field(),
+            Action::Top => editor.top(),
+            Action::Bottom => editor.bottom(),
+            Action::EditField => editor.begin_edit(),
+            Action::ToggleField => editor.toggle(),
+            Action::CycleField(delta) => editor.cycle(delta),
+            Action::SaveProfile => match editor.prepare_save() {
+                Err(_) => {}
+                Ok(save) => {
+                    if &save.map == editor.original() {
+                        self.toast("No changes", ToastLevel::Info, now);
+                        return editor.into_mode();
+                    }
+                    commands.push(Command::UpdateProfile {
+                        uuid: save.uuid,
+                        map: save.map,
+                    });
+                    self.toast(format!("Saving {}…", save.name), ToastLevel::Info, now);
+                    return editor.into_mode();
+                }
+            },
+            _ => {}
+        }
+        Mode::ProfileEditor(editor)
     }
 
     /// Match the typed SSID to a saved Wi-Fi profile so the backend updates

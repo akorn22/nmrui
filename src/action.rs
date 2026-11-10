@@ -22,6 +22,12 @@ pub enum Action {
     AddConnection,
     EditConnection,
     CycleSecurity(i32),
+    NextField,
+    PrevField,
+    EditField,
+    ToggleField,
+    CycleField(i32),
+    SaveProfile,
     ToggleAutoconnect,
     ToggleWifi,
     ToggleRemember,
@@ -147,6 +153,15 @@ pub enum Command {
         uuid: Uuid,
         name: String,
     },
+    /// Read a saved profile's raw settings for the profile editor.
+    LoadProfile {
+        uuid: Uuid,
+    },
+    /// Replace a saved profile with the map produced by the editor.
+    UpdateProfile {
+        uuid: Uuid,
+        map: crate::nm::RawSettings,
+    },
     /// Answer a pending NetworkManager secret request.
     AnswerSecret {
         request: SecretRequestId,
@@ -166,13 +181,14 @@ pub enum Command {
 }
 
 /// Classifies non-connect worker results for toast text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     Refresh,
     Scan,
     Disconnect,
     Forget,
     Rename,
+    UpdateProfile { name: String },
     ToggleWifi,
     ToggleAutoconnect,
     Cancel,
@@ -189,6 +205,11 @@ pub enum BackendEvent {
     OperationResult {
         operation: Operation,
         result: Result<(), AppError>,
+    },
+    /// A saved profile's raw settings were read for the profile editor.
+    ProfileLoaded {
+        uuid: Uuid,
+        result: Result<crate::nm::RawSettings, AppError>,
     },
     /// NetworkManager is asking for the Wi-Fi password of one of nmru's own
     /// connection attempts.

@@ -120,6 +120,7 @@ fn mode_color(mode: &Mode, ui: &Ui) -> ratatui::style::Color {
                 theme.cyan()
             }
         }
+        Mode::ProfileEditor(_) => theme.cyan(),
         Mode::Details(_) | Mode::Help(_) => theme.cyan(),
     }
 }

@@ -17,7 +17,7 @@ use nmru::{
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
 
-use common::{HOME, OFFICE, app, app_with_agent_owned_office, select_saved, select_wifi};
+use common::{HOME, OFFICE, VPN, app, app_with_agent_owned_office, select_saved, select_wifi};
 
 fn now() -> Instant {
     Instant::now()
@@ -546,18 +546,18 @@ fn hidden_open_network_connects_without_a_password() {
 }
 
 #[test]
-fn rename_saved_profile_prefills_and_emits_command() {
+fn rename_vpn_profile_prefills_and_emits_command() {
     let mut app = app();
-    select_saved(&mut app, "office");
+    select_saved(&mut app, "wg-home");
     let dispatch = app.dispatch(Action::EditConnection, now());
     assert!(dispatch.commands.is_empty());
 
     let Mode::Editor(editor) = app.mode() else {
         panic!("expected edit overlay");
     };
-    assert_eq!(editor.name(), "office");
+    assert_eq!(editor.name(), "wg-home");
 
-    for _ in 0.."office".len() {
+    for _ in 0.."wg-home".len() {
         app.dispatch(Action::Backspace, now());
     }
     for character in " work ".chars() {
@@ -567,7 +567,7 @@ fn rename_saved_profile_prefills_and_emits_command() {
     assert!(matches!(app.mode(), Mode::Browse(_)));
     match &dispatch.commands[0] {
         Command::Rename { uuid, name } => {
-            assert_eq!(*uuid, OFFICE);
+            assert_eq!(*uuid, VPN);
             assert_eq!(name, "work");
         }
         _ => panic!("expected Rename"),
