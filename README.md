@@ -199,6 +199,23 @@ All of this only applies to profiles whose password is agent-owned
 (`psk-flags=0`, which is what new profiles get today) NetworkManager keeps the
 password itself and never asks an agent.
 
+### VPN passwords
+
+When nmru starts a VPN itself and NetworkManager asks for its secrets, nmru
+prompts for them and returns the answer to the VPN plugin. That is what makes an
+imported OpenVPN profile with an agent-owned password (`password-flags=1`)
+connectable. The prompt shows one secret at a time: NetworkManager's hint names
+the key (OpenVPN normally asks for `password`), and an `x-vpn-message:` hint is
+shown as a message above the input.
+
+VPN secrets are never read from or written to the wallet, so the prompt has no
+`remember in wallet` line; the answer is used for this activation only. Only
+requests that belong to nmru's own activation are answered. A VPN that
+autoconnects or is started by another app still gets `NoSecrets`, so
+NetworkManager can ask another agent. The same generic handling also covers
+non-OpenVPN plugins whose NetworkManager agent protocol works this way; nmru
+has only been exercised against OpenVPN.
+
 ### Editing Wi-Fi security
 
 The saved-profile editor's **Security** section is editable for personal Wi-Fi

@@ -116,6 +116,21 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// What NetworkManager is asking a connection for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretKind {
+    /// The passphrase of a Wi-Fi network.
+    WifiPsk { ssid: String },
+    /// One secret of a VPN connection. `name` is the profile's connection id,
+    /// `key` the secret key NetworkManager hinted at, and `message` an optional
+    /// text NetworkManager sent as an `x-vpn-message:` hint.
+    Vpn {
+        name: String,
+        key: String,
+        message: Option<String>,
+    },
+}
+
 /// How the UI answers a NetworkManager secret request.
 #[derive(Debug)]
 pub enum SecretAnswer {
@@ -123,6 +138,8 @@ pub enum SecretAnswer {
     /// "remember in wallet" toggle; when set, the agent saves it after the
     /// activation succeeds.
     Psk(Secret, bool),
+    /// Send a typed VPN secret back under its key (`vpn.secrets.<key>`).
+    Vpn(String, Secret),
     /// Tell NetworkManager the user cancelled the prompt.
     Cancel,
     /// Tell NetworkManager no secrets are available.
@@ -275,12 +292,12 @@ pub enum BackendEvent {
     ImportResult {
         result: Result<Uuid, AppError>,
     },
-    /// NetworkManager is asking for the Wi-Fi password of one of nmru's own
-    /// connection attempts.
+    /// NetworkManager is asking for a secret of one of nmru's own connection
+    /// attempts.
     SecretRequested {
         request: SecretRequestId,
         connection: Uuid,
-        ssid: String,
+        kind: SecretKind,
     },
     /// NetworkManager aborted a pending secret request.
     SecretRequestCancelled {

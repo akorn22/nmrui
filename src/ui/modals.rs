@@ -9,6 +9,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use crate::action::SecretKind;
 use crate::app::App;
 use crate::keymap::Context;
 use crate::nm::{NewProfileKind, SecurityKind};
@@ -53,7 +54,7 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
                 frame,
                 ui,
                 area,
-                flow.ssid(),
+                flow.kind(),
                 flow.input().value(),
                 flow.input().cursor(),
                 flow.remember(),
@@ -166,35 +167,58 @@ fn draw_password(frame: &mut Frame, ui: &Ui, area: Rect, target: &str, value: &s
     );
 }
 
-/// NetworkManager's own password request, visually distinct from nmru's
-/// connect prompt so the two are not confused.
+/// NetworkManager's own secret request, visually distinct from nmru's connect
+/// prompt so the two are not confused.
 fn draw_agent_password(
     frame: &mut Frame,
     ui: &Ui,
     area: Rect,
-    ssid: &str,
+    kind: &SecretKind,
     value: &str,
     cursor: usize,
-    remember: Remember,
+    remember: Option<Remember>,
 ) {
     let theme = &ui.theme;
-    let title = format!(" NetworkManager · password for {ssid} ");
+    let (title, label_text, message, placeholder) = match kind {
+        SecretKind::WifiPsk { ssid } => (
+            format!(" NetworkManager · password for {ssid} "),
+            "NetworkManager is asking for the password".to_owned(),
+            None,
+            "enter password",
+        ),
+        SecretKind::Vpn { name, key, message } => (
+            format!(" VPN · {name} "),
+            if key == "password" {
+                "Password".to_owned()
+            } else {
+                key.clone()
+            },
+            message.clone(),
+            "enter secret",
+        ),
+    };
     let label = Line::from(vec![
         Span::styled(
             format!(" {} ", theme.icons.lock),
             Style::default().fg(theme.yellow()),
         ),
-        Span::styled(
-            "NetworkManager is asking for the password",
-            Style::default().fg(theme.fg()),
-        ),
+        Span::styled(label_text, Style::default().fg(theme.fg())),
     ]);
-    let remember_line = remember_line(remember, theme);
-    let placeholder = input_line("", 0, 0, true, "enter password", theme);
-    let toggle_chord = ui
-        .keymap()
-        .bindings(Context::AgentPrompt)
-        .first_chord("toggle_remember");
+    let message_line = message.map(|message| {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(message, Style::default().fg(theme.muted())),
+        ])
+    });
+    let remember_line = remember.map(|remember| remember_line(remember, theme));
+    let placeholder_line = input_line("", 0, 0, true, placeholder, theme);
+    let toggle_chord = if remember.is_some() {
+        ui.keymap()
+            .bindings(Context::AgentPrompt)
+            .first_chord("toggle_remember")
+    } else {
+        None
+    };
     let footer = match toggle_chord {
         Some(chord) => format!(
             "Enter submit    {} remember    Esc cancel",
@@ -202,43 +226,54 @@ fn draw_agent_password(
         ),
         None => "Enter submit    Esc cancel".to_owned(),
     };
+    let body = 1 + u16::from(message_line.is_some()) + 1 + u16::from(remember_line.is_some());
     let content_width = text_width(&title)
         .max(line_width(&label))
-        .max(line_width(&remember_line))
-        .max(line_width(&placeholder))
+        .max(message_line.as_ref().map_or(0, line_width))
+        .max(line_width(&placeholder_line))
+        .max(remember_line.as_ref().map_or(0, line_width))
         .max(text_width(&footer));
-    let rect = modal_rect(area, content_width, content_height(3, true));
+    let rect = modal_rect(area, content_width, content_height(body, true));
     let block = modal_block(title, theme.yellow(), theme);
     let inner = block.inner(rect);
     draw_shadow_and_clear(frame, rect, theme);
     frame.render_widget(block, rect);
-    if inner.height < 5 {
+    if inner.height < body + 2 {
         return;
     }
 
-    let rows = Layout::vertical([Constraint::Length(1); 5]).split(inner);
+    let rows = Layout::vertical(vec![Constraint::Length(1); body as usize + 2]).split(inner);
 
-    frame.render_widget(Paragraph::new(label), rows[0]);
+    let mut row = 0;
+    frame.render_widget(Paragraph::new(label), rows[row]);
+    row += 1;
+    if let Some(message_line) = message_line {
+        frame.render_widget(Paragraph::new(message_line), rows[row]);
+        row += 1;
+    }
     frame.render_widget(
         Paragraph::new(input_line(
             value,
             cursor,
-            rows[1].width as usize,
+            rows[row].width as usize,
             true,
-            "enter password",
+            placeholder,
             theme,
         ))
         .style(Style::default().bg(theme.surface())),
-        rows[1],
+        rows[row],
     );
-    frame.render_widget(Paragraph::new(remember_line), rows[2]);
+    row += 1;
+    if let Some(remember_line) = remember_line {
+        frame.render_widget(Paragraph::new(remember_line), rows[row]);
+    }
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             footer,
             Style::default().fg(theme.muted()),
         )))
         .alignment(Alignment::Center),
-        rows[4],
+        rows[body as usize + 1],
     );
 }
 

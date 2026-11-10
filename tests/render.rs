@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use insta::assert_snapshot;
 use nmru::{
-    action::{Action, BackendEvent, Secret, SecretRequestId},
+    action::{Action, BackendEvent, Secret, SecretKind, SecretRequestId},
     app::App,
     nm::{NewProfileKind, RawSettings},
     state::form::{Existing, FieldKey, New},
@@ -19,7 +19,7 @@ use nmru::{
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use uuid::Uuid;
 
-use common::{app, openvpn_app, select_saved, select_wifi};
+use common::{VPN, app, openvpn_app, select_saved, select_wifi};
 
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 28;
@@ -129,11 +129,36 @@ fn agent_password_modal() {
         BackendEvent::SecretRequested {
             request: SecretRequestId::new(1),
             connection: Uuid::from_u128(1),
-            ssid: "neighbours".into(),
+            kind: SecretKind::WifiPsk {
+                ssid: "neighbours".into(),
+            },
         },
         Instant::now(),
     );
     for character in "hunter2".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn vpn_agent_password_modal() {
+    let mut app = app();
+    select_saved(&mut app, "wg-home");
+    dispatch(&mut app, Action::Enter);
+    app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(2),
+            connection: VPN,
+            kind: SecretKind::Vpn {
+                name: "wg-home".into(),
+                key: "challenge".into(),
+                message: Some("Enter your OTP".into()),
+            },
+        },
+        Instant::now(),
+    );
+    for character in "123456".chars() {
         dispatch(&mut app, Action::Char(character));
     }
     assert_snapshot!(render(&app, WIDTH, HEIGHT, false));

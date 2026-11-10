@@ -7,7 +7,8 @@ use std::{
 };
 
 use crate::action::{
-    Action, BackendEvent, Command, ControlFlow, Operation, SecretAnswer, SecretRequestId,
+    Action, BackendEvent, Command, ControlFlow, Operation, SecretAnswer, SecretKind,
+    SecretRequestId,
 };
 use crate::config::Config;
 use crate::nm::{
@@ -205,8 +206,8 @@ impl App {
             BackendEvent::SecretRequested {
                 request,
                 connection,
-                ssid,
-            } => self.apply_secret_requested(request, connection, ssid),
+                kind,
+            } => self.apply_secret_requested(request, connection, kind),
             BackendEvent::SecretRequestCancelled { request } => {
                 self.apply_secret_cancelled(request)
             }
@@ -227,14 +228,14 @@ impl App {
         }
     }
 
-    /// NetworkManager asked for a Wi-Fi password. If it belongs to nmru's own
-    /// in-flight attempt, open the agent prompt; otherwise refuse it so NM can
-    /// ask another agent.
+    /// NetworkManager asked for a secret. If it belongs to nmru's own in-flight
+    /// attempt, open the agent prompt; otherwise refuse it so NM can ask
+    /// another agent.
     fn apply_secret_requested(
         &mut self,
         request: SecretRequestId,
         connection: Uuid,
-        ssid: String,
+        kind: SecretKind,
     ) -> Vec<Command> {
         let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
         let Mode::Connect(ConnectFlow::InFlight(in_flight)) = mode else {
@@ -244,14 +245,21 @@ impl App {
                 answer: SecretAnswer::NoSecrets,
             }];
         };
-        if !target_matches_request(in_flight.target(), connection, &ssid) {
+        let is_ours = match (&kind, in_flight.target()) {
+            (SecretKind::WifiPsk { ssid }, target) => {
+                target_matches_request(target, connection, ssid)
+            }
+            (SecretKind::Vpn { .. }, Target::Vpn { uuid }) => *uuid == connection,
+            (SecretKind::Vpn { .. }, _) => false,
+        };
+        if !is_ours {
             self.mode = Mode::Connect(ConnectFlow::InFlight(in_flight));
             return vec![Command::AnswerSecret {
                 request,
                 answer: SecretAnswer::NoSecrets,
             }];
         }
-        let prompt = in_flight.prompt_for_secret(request, ssid, self.remember_state());
+        let prompt = in_flight.prompt_for_secret(request, kind, self.remember_state());
         self.mode = Mode::Connect(ConnectFlow::AgentPassword(prompt));
         Vec::new()
     }

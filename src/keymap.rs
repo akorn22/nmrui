@@ -1255,7 +1255,7 @@ fn map_input(key: &KeyEvent) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::SecretRequestId;
+    use crate::action::{SecretKind, SecretRequestId};
     use crate::nm::{AppError, Target};
     use crate::state::connect::{AttemptId, Flow, Remember, RetryPlan};
     use crate::state::form::{Existing, ProfileEditor};
@@ -1296,7 +1296,9 @@ mod tests {
                 Mode::Connect(ConnectFlow::AgentPassword(
                     Flow::start(target(), AttemptId::new(1)).prompt_for_secret(
                         SecretRequestId::new(1),
-                        "ssid".into(),
+                        SecretKind::WifiPsk {
+                            ssid: "ssid".into(),
+                        },
                         Remember::Available(true),
                     ),
                 )),
@@ -1546,7 +1548,9 @@ mod tests {
         let mode = Mode::Connect(ConnectFlow::AgentPassword(
             Flow::start(target(), AttemptId::new(1)).prompt_for_secret(
                 SecretRequestId::new(1),
-                "ssid".into(),
+                SecretKind::WifiPsk {
+                    ssid: "ssid".into(),
+                },
                 Remember::Available(true),
             ),
         ));

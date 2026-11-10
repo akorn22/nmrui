@@ -12,7 +12,7 @@ use std::{
 
 use nmru::{
     action::{
-        Action, BackendEvent, Command, ControlFlow, Operation, Secret, SecretAnswer,
+        Action, BackendEvent, Command, ControlFlow, Operation, Secret, SecretAnswer, SecretKind,
         SecretRequestId,
     },
     app::App,
@@ -792,13 +792,47 @@ fn open_agent_prompt(app: &mut App, request: u64) -> (AttemptId, Target) {
         BackendEvent::SecretRequested {
             request: SecretRequestId::new(request),
             connection: Uuid::from_u128(99),
-            ssid: "neighbours".into(),
+            kind: SecretKind::WifiPsk {
+                ssid: "neighbours".into(),
+            },
         },
         now(),
     );
     assert!(
         commands.is_empty(),
         "a matching request must not be refused"
+    );
+    (AttemptId::new(attempt), target)
+}
+
+/// Connect to the `wg-home` VPN and feed it a matching VPN secret request,
+/// leaving the app in `AgentPassword`. Returns the attempt and target.
+fn open_vpn_agent_prompt(
+    app: &mut App,
+    request: u64,
+    key: &str,
+    message: Option<&str>,
+) -> (AttemptId, Target) {
+    select_saved(app, "wg-home");
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    assert!(matches!(target, Target::Vpn { uuid } if uuid == VPN));
+
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(request),
+            connection: VPN,
+            kind: SecretKind::Vpn {
+                name: "wg-home".into(),
+                key: key.into(),
+                message: message.map(str::to_owned),
+            },
+        },
+        now(),
+    );
+    assert!(
+        commands.is_empty(),
+        "a matching VPN request must not be refused"
     );
     (AttemptId::new(attempt), target)
 }
@@ -812,8 +846,160 @@ fn secret_request_for_current_attempt_opens_agent_prompt() {
         panic!("expected the agent prompt");
     };
     assert_eq!(flow.attempt(), attempt);
-    assert_eq!(flow.ssid(), "neighbours");
+    assert_eq!(flow.ssid(), Some("neighbours"));
     assert_eq!(flow.request(), SecretRequestId::new(7));
+}
+
+#[test]
+fn vpn_secret_request_for_current_attempt_opens_agent_prompt() {
+    let mut app = app();
+    let (attempt, _) = open_vpn_agent_prompt(&mut app, 7, "password", None);
+
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.attempt(), attempt);
+    assert_eq!(flow.request(), SecretRequestId::new(7));
+    assert_eq!(
+        flow.kind(),
+        &SecretKind::Vpn {
+            name: "wg-home".into(),
+            key: "password".into(),
+            message: None,
+        }
+    );
+}
+
+#[test]
+fn vpn_agent_prompt_has_no_remember_toggle() {
+    let mut app = app();
+    let _ = open_vpn_agent_prompt(&mut app, 7, "password", None);
+
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), None);
+
+    app.dispatch(Action::ToggleRemember, now());
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), None, "VPN prompts are never remembered");
+}
+
+#[test]
+fn vpn_agent_prompt_submit_sends_the_secret() {
+    let mut app = app();
+    let (attempt, _) = open_vpn_agent_prompt(&mut app, 9, "password", Some("Enter your OTP"));
+
+    for character in "s3cret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(flow)) if flow.attempt() == attempt
+    ));
+    match &dispatch.commands[0] {
+        Command::AnswerSecret { request, answer } => {
+            assert_eq!(*request, SecretRequestId::new(9));
+            match answer {
+                SecretAnswer::Vpn(key, secret) => {
+                    assert_eq!(key, "password");
+                    assert_eq!(secret.expose(), "s3cret");
+                }
+                _ => panic!("expected a VPN answer"),
+            }
+        }
+        _ => panic!("expected AnswerSecret"),
+    }
+}
+
+#[test]
+fn vpn_request_for_a_different_uuid_is_refused() {
+    let mut app = app();
+    select_saved(&mut app, "wg-home");
+    app.dispatch(Action::Enter, now());
+
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(2),
+            connection: Uuid::from_u128(123),
+            kind: SecretKind::Vpn {
+                name: "other-vpn".into(),
+                key: "password".into(),
+                message: None,
+            },
+        },
+        now(),
+    );
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::AnswerSecret {
+            answer: SecretAnswer::NoSecrets,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+}
+
+#[test]
+fn wifi_request_during_a_vpn_attempt_is_refused() {
+    let mut app = app();
+    select_saved(&mut app, "wg-home");
+    app.dispatch(Action::Enter, now());
+
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(3),
+            connection: VPN,
+            kind: SecretKind::WifiPsk {
+                ssid: "wg-home".into(),
+            },
+        },
+        now(),
+    );
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::AnswerSecret {
+            answer: SecretAnswer::NoSecrets,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+}
+
+#[test]
+fn vpn_request_without_a_flow_is_refused() {
+    let mut app = app();
+
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(4),
+            connection: VPN,
+            kind: SecretKind::Vpn {
+                name: "wg-home".into(),
+                key: "password".into(),
+                message: None,
+            },
+        },
+        now(),
+    );
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::AnswerSecret {
+            answer: SecretAnswer::NoSecrets,
+            ..
+        }]
+    ));
+    assert!(matches!(app.mode(), Mode::Browse(_)));
 }
 
 #[test]
@@ -946,7 +1132,9 @@ fn only_the_latest_agent_answer_is_committed() {
         BackendEvent::SecretRequested {
             request: SecretRequestId::new(8),
             connection: Uuid::from_u128(99),
-            ssid: "neighbours".into(),
+            kind: SecretKind::WifiPsk {
+                ssid: "neighbours".into(),
+            },
         },
         now(),
     );
@@ -971,19 +1159,19 @@ fn agent_prompt_remember_toggle_is_on_and_toggleable() {
     let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
         panic!("expected the agent prompt");
     };
-    assert_eq!(flow.remember(), Remember::Available(true));
+    assert_eq!(flow.remember(), Some(Remember::Available(true)));
 
     app.dispatch(Action::ToggleRemember, now());
     let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
         panic!("expected the agent prompt");
     };
-    assert_eq!(flow.remember(), Remember::Available(false));
+    assert_eq!(flow.remember(), Some(Remember::Available(false)));
 
     app.dispatch(Action::ToggleRemember, now());
     let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
         panic!("expected the agent prompt");
     };
-    assert_eq!(flow.remember(), Remember::Available(true));
+    assert_eq!(flow.remember(), Some(Remember::Available(true)));
 }
 
 #[test]
@@ -1001,14 +1189,14 @@ fn unavailable_wallet_disables_the_remember_toggle() {
     let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
         panic!("expected the agent prompt");
     };
-    assert_eq!(flow.remember(), Remember::Unavailable);
+    assert_eq!(flow.remember(), Some(Remember::Unavailable));
 
     // Toggling is a no-op while the wallet is unavailable.
     app.dispatch(Action::ToggleRemember, now());
     let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
         panic!("expected the agent prompt");
     };
-    assert_eq!(flow.remember(), Remember::Unavailable);
+    assert_eq!(flow.remember(), Some(Remember::Unavailable));
 
     for character in "hunter2".chars() {
         app.dispatch(Action::Char(character), now());
@@ -1114,7 +1302,9 @@ fn secret_requests_outside_the_current_attempt_are_refused() {
         BackendEvent::SecretRequested {
             request: SecretRequestId::new(1),
             connection: Uuid::from_u128(1),
-            ssid: "elsewhere".into(),
+            kind: SecretKind::WifiPsk {
+                ssid: "elsewhere".into(),
+            },
         },
         now(),
     );
@@ -1138,7 +1328,9 @@ fn secret_requests_outside_the_current_attempt_are_refused() {
         BackendEvent::SecretRequested {
             request: SecretRequestId::new(2),
             connection: Uuid::from_u128(1),
-            ssid: "elsewhere".into(),
+            kind: SecretKind::WifiPsk {
+                ssid: "elsewhere".into(),
+            },
         },
         now(),
     );

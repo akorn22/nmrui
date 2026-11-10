@@ -11,7 +11,7 @@ use std::{fmt, time::Instant};
 use tui_input::{Input, InputRequest};
 use zeroize::Zeroize;
 
-use crate::action::{Command, Secret, SecretAnswer, SecretRequestId};
+use crate::action::{Command, Secret, SecretAnswer, SecretKind, SecretRequestId};
 use crate::nm::{AppError, Target};
 use crate::state::mode::{Browse, Mode};
 
@@ -124,17 +124,20 @@ pub struct InFlight {
     remembered: Option<SecretRequestId>,
 }
 
-/// NetworkManager is asking for the Wi-Fi password of the current attempt.
+/// NetworkManager is asking for a secret of the current attempt.
 ///
 /// Keeps the in-flight start time so the attempt's elapsed time survives the
-/// detour through the agent prompt.
+/// detour through the agent prompt. [`SecretKind`] is the prompt's typestate:
+/// [`Flow::submit`](Flow::<AgentPassword>::submit) builds the reply from it, so
+/// a Wi-Fi answer cannot be sent for a VPN prompt or the other way round.
 #[derive(Debug)]
 pub struct AgentPassword {
     request: SecretRequestId,
-    ssid: String,
+    kind: SecretKind,
     started: Instant,
     input: SecretInput,
-    remember: Remember,
+    /// Wi-Fi only: the wallet toggle. VPN prompts have no toggle (`None`).
+    remember: Option<Remember>,
     /// Carried over from the in-flight state the prompt interrupted.
     remembered: Option<SecretRequestId>,
 }
@@ -297,20 +300,21 @@ impl Flow<InFlight> {
         )
     }
 
-    /// NetworkManager asked for this attempt's Wi-Fi password: open a prompt.
+    /// NetworkManager asked for a secret of this attempt: open a prompt.
     #[must_use]
     pub fn prompt_for_secret(
         self,
         request: SecretRequestId,
-        ssid: String,
+        kind: SecretKind,
         remember: Remember,
     ) -> Flow<AgentPassword> {
+        let remember = matches!(&kind, SecretKind::WifiPsk { .. }).then_some(remember);
         Flow {
             attempt: self.attempt,
             target: self.target,
             state: AgentPassword {
                 request,
-                ssid,
+                kind,
                 started: self.state.started,
                 input: SecretInput::new(),
                 remember,
@@ -326,10 +330,19 @@ impl Flow<AgentPassword> {
         self.state.request
     }
 
-    /// SSID NetworkManager is asking for, used in the prompt title.
+    /// What the prompt is asking for, including the secret key.
     #[must_use]
-    pub fn ssid(&self) -> &str {
-        &self.state.ssid
+    pub fn kind(&self) -> &SecretKind {
+        &self.state.kind
+    }
+
+    /// SSID of a Wi-Fi request, if this is not a VPN prompt.
+    #[must_use]
+    pub fn ssid(&self) -> Option<&str> {
+        match &self.state.kind {
+            SecretKind::WifiPsk { ssid } => Some(ssid),
+            SecretKind::Vpn { .. } => None,
+        }
     }
 
     /// Read-only access to the password input for rendering.
@@ -342,28 +355,39 @@ impl Flow<AgentPassword> {
         &mut self.state.input
     }
 
-    /// The current state of the "remember in wallet" toggle.
+    /// The current state of the "remember in wallet" toggle, if the prompt has
+    /// one. VPN prompts do not.
     #[must_use]
-    pub fn remember(&self) -> Remember {
+    pub fn remember(&self) -> Option<Remember> {
         self.state.remember
     }
 
-    /// Flip the "remember in wallet" toggle (no-op when unavailable).
+    /// Flip the "remember in wallet" toggle (no-op for VPN or when unavailable).
     pub fn toggle_remember(&mut self) {
-        self.state.remember.toggle();
+        if let Some(remember) = &mut self.state.remember {
+            remember.toggle();
+        }
     }
 
-    /// Submit the typed password to NetworkManager and resume waiting.
+    /// Submit the typed secret to NetworkManager and resume waiting.
     ///
-    /// Consumes the prompt, so it cannot be answered twice.
+    /// Consumes the prompt, so it cannot be answered twice. The answer variant
+    /// comes from the stored [`SecretKind`], never from the caller.
     #[must_use]
     pub fn submit(self) -> (Flow<InFlight>, Command) {
         let request = self.state.request;
-        let remember = self.state.remember.checked();
-        let command = Command::AnswerSecret {
-            request,
-            answer: SecretAnswer::Psk(Secret::new(self.state.input.take()), remember),
+        let remember = self.state.remember.is_some_and(Remember::checked);
+        let (answer, remembered) = match self.state.kind {
+            SecretKind::WifiPsk { .. } => (
+                SecretAnswer::Psk(Secret::new(self.state.input.take()), remember),
+                remember.then_some(request),
+            ),
+            SecretKind::Vpn { key, .. } => (
+                SecretAnswer::Vpn(key, Secret::new(self.state.input.take())),
+                None,
+            ),
         };
+        let command = Command::AnswerSecret { request, answer };
         // The new answer supersedes an earlier one (e.g. NetworkManager asked
         // again after a wrong password): only this one may be saved.
         let next = Flow {
@@ -371,7 +395,7 @@ impl Flow<AgentPassword> {
             target: self.target,
             state: InFlight {
                 started: self.state.started,
-                remembered: remember.then_some(request),
+                remembered,
             },
         };
         (next, command)

@@ -2,13 +2,13 @@
 //!
 //! nmru registers one long-lived agent while it runs. Requests that belong to
 //! nmru's own connection attempt are forwarded to the UI, which prompts for the
-//! Wi-Fi password; everything else is answered `NoSecrets` so NetworkManager
-//! can ask another agent.
+//! requested secret (a Wi-Fi password or one VPN secret); everything else is
+//! answered `NoSecrets` so NetworkManager can ask another agent.
 //!
 //! Before prompting, a Wi-Fi PSK request is answered from the user's wallet when
 //! possible, mirroring nm-applet's behaviour for autoconnect. A password typed
 //! at the prompt is saved to the wallet once NetworkManager reports the
-//! activation succeeded (`SaveSecrets`).
+//! activation succeeded (`SaveSecrets`). VPN requests skip the wallet entirely.
 //!
 //! The glue is deliberately small: [`decide`] is a pure function that says
 //! whether a request is ours, and the async loop only shuttles responders
@@ -30,7 +30,7 @@ use nmrs::agent::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::action::{AgentReply, BackendEvent, Secret, SecretAnswer, SecretRequestId};
+use crate::action::{AgentReply, BackendEvent, Secret, SecretAnswer, SecretKind, SecretRequestId};
 use crate::nm::secrets::{SecretStore, StoreError};
 
 /// Identifier passed to NetworkManager. Must follow D-Bus bus-name rules and
@@ -48,36 +48,61 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, PartialEq, Eq)]
 pub enum RequestDecision {
     /// Ask the user; the responder is kept pending in the glue.
-    Forward { connection: Uuid, ssid: String },
+    Forward { connection: Uuid, kind: SecretKind },
     /// Answer NetworkManager `NoSecrets` immediately.
     NoSecrets,
 }
 
+/// Turn NetworkManager's hints into the secret kind shown at the prompt.
+///
+/// An `x-vpn-message:` hint is text for the user, not a secret key. The first
+/// other hint names the key; OpenVPN normally sends `password`, so that is the
+/// fallback when NetworkManager sends no key hint at all.
+fn vpn_kind(name: &str, hints: &[String]) -> SecretKind {
+    let mut key = None;
+    let mut message = None;
+    for hint in hints {
+        if let Some(text) = hint.strip_prefix("x-vpn-message:") {
+            if message.is_none() {
+                message = Some(text.to_owned());
+            }
+        } else if key.is_none() {
+            key = Some(hint.clone());
+        }
+    }
+    SecretKind::Vpn {
+        name: name.to_owned(),
+        key: key.unwrap_or_else(|| "password".into()),
+        message,
+    }
+}
+
 /// Decide whether a request belongs to nmru's own attempt.
 ///
-/// Only an interactive Wi-Fi PSK request whose connection UUID parses is
-/// forwarded. Everything else — VPN, 802.1X, autoconnect, other apps — is
-/// answered `NoSecrets` so NetworkManager can try another agent. Pure so it
-/// can be tested without D-Bus.
+/// Only an interactive Wi-Fi PSK or VPN request whose connection UUID parses
+/// is forwarded. Everything else — 802.1X, mobile broadband, autoconnect,
+/// other apps — is answered `NoSecrets` so NetworkManager can try another
+/// agent. Pure so it can be tested without D-Bus.
 #[must_use]
 pub fn decide(
     flags: SecretAgentFlags,
     setting: &SecretSetting,
     connection_uuid: &str,
+    connection_id: &str,
+    hints: &[String],
 ) -> RequestDecision {
     if !flags.contains(SecretAgentFlags::ALLOW_INTERACTION) {
         return RequestDecision::NoSecrets;
     }
-    let SecretSetting::WifiPsk { ssid } = setting else {
-        return RequestDecision::NoSecrets;
-    };
     let Ok(connection) = Uuid::parse_str(connection_uuid) else {
         return RequestDecision::NoSecrets;
     };
-    RequestDecision::Forward {
-        connection,
-        ssid: ssid.clone(),
-    }
+    let kind = match setting {
+        SecretSetting::WifiPsk { ssid } => SecretKind::WifiPsk { ssid: ssid.clone() },
+        SecretSetting::Vpn { .. } => vpn_kind(connection_id, hints),
+        _ => return RequestDecision::NoSecrets,
+    };
+    RequestDecision::Forward { connection, kind }
 }
 
 /// A boxed responder future, so [`Responder`] can be a trait object.
@@ -89,6 +114,7 @@ type RespondFuture = Pin<Box<dyn Future<Output = Result<(), AgentError>> + Send>
 /// D-Bus connection in tests; only nmrs itself can build a `SecretResponder`.
 trait Responder: Send {
     fn wifi_psk(self: Box<Self>, psk: String) -> RespondFuture;
+    fn vpn_secrets(self: Box<Self>, secrets: HashMap<String, String>) -> RespondFuture;
     fn cancel(self: Box<Self>) -> RespondFuture;
     fn no_secrets(self: Box<Self>) -> RespondFuture;
 }
@@ -96,6 +122,10 @@ trait Responder: Send {
 impl Responder for SecretResponder {
     fn wifi_psk(self: Box<Self>, psk: String) -> RespondFuture {
         Box::pin(async move { (*self).wifi_psk(psk).await })
+    }
+
+    fn vpn_secrets(self: Box<Self>, secrets: HashMap<String, String>) -> RespondFuture {
+        Box::pin(async move { (*self).vpn_secrets(secrets).await })
     }
 
     fn cancel(self: Box<Self>) -> RespondFuture {
@@ -113,6 +143,7 @@ struct Incoming {
     connection_id: String,
     connection_path: String,
     setting: SecretSetting,
+    hints: Vec<String>,
     flags: SecretAgentFlags,
     responder: Box<dyn Responder>,
 }
@@ -124,6 +155,7 @@ impl Incoming {
             connection_id: request.connection_id,
             connection_path: request.connection_path.to_string(),
             setting: request.setting,
+            hints: request.hints,
             flags: request.flags,
             responder: Box::new(request.responder),
         }
@@ -395,13 +427,19 @@ impl Engine {
 
     /// Forward to the UI or refuse, as [`decide`] says.
     async fn route(&mut self, incoming: Incoming, event_tx: &mpsc::Sender<BackendEvent>) {
-        match decide(incoming.flags, &incoming.setting, &incoming.connection_uuid) {
+        match decide(
+            incoming.flags,
+            &incoming.setting,
+            &incoming.connection_uuid,
+            &incoming.connection_id,
+            &incoming.hints,
+        ) {
             RequestDecision::NoSecrets => {
                 if let Err(error) = incoming.responder.no_secrets().await {
                     tracing::debug!(%error, "cannot refuse secret request");
                 }
             }
-            RequestDecision::Forward { connection, ssid } => {
+            RequestDecision::Forward { connection, kind } => {
                 let id = SecretRequestId::new(self.next_id);
                 self.next_id = self.next_id.wrapping_add(1);
                 self.pending.insert(
@@ -416,7 +454,7 @@ impl Engine {
                 let event = BackendEvent::SecretRequested {
                     request: id,
                     connection,
-                    ssid,
+                    kind,
                 };
                 if event_tx.send(event).await.is_err() {
                     // The UI is gone; release the responder so NetworkManager is
@@ -487,6 +525,10 @@ impl Engine {
                     );
                 }
                 pending.responder.wifi_psk(secret.expose().to_owned()).await
+            }
+            SecretAnswer::Vpn(key, secret) => {
+                let secrets = HashMap::from([(key, secret.expose().to_owned())]);
+                pending.responder.vpn_secrets(secrets).await
             }
             SecretAnswer::Cancel => {
                 self.drop_saves_for(&pending.connection_path);
@@ -580,10 +622,15 @@ async fn warn(event_tx: &mpsc::Sender<BackendEvent>, message: String) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, mpsc as std_mpsc};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, mpsc as std_mpsc},
+    };
 
     use super::{Engine, Incoming, RequestDecision, Responder, decide, spawn_lookup};
-    use crate::action::{AgentReply, BackendEvent, Secret, SecretAnswer, SecretRequestId};
+    use crate::action::{
+        AgentReply, BackendEvent, Secret, SecretAnswer, SecretKind, SecretRequestId,
+    };
     use crate::nm::secrets::{FakeMode, FakeStore, SecretStore, StoreError};
     use nmrs::agent::{SecretAgentFlags, SecretSetting, SecretStoreEvent};
     use nmrs::raw::zvariant::OwnedObjectPath;
@@ -606,6 +653,7 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum TestReply {
         Psk(String),
+        VpnSecrets(HashMap<String, String>),
         Cancel,
         NoSecrets,
     }
@@ -618,6 +666,13 @@ mod tests {
         fn wifi_psk(self: Box<Self>, psk: String) -> super::RespondFuture {
             Box::pin(async move {
                 let _ = self.tx.send(TestReply::Psk(psk));
+                Ok(())
+            })
+        }
+
+        fn vpn_secrets(self: Box<Self>, secrets: HashMap<String, String>) -> super::RespondFuture {
+            Box::pin(async move {
+                let _ = self.tx.send(TestReply::VpnSecrets(secrets));
                 Ok(())
             })
         }
@@ -648,7 +703,20 @@ mod tests {
             connection_id: "home-5G".into(),
             connection_path: PATH.into(),
             setting: wifi(),
+            hints: Vec::new(),
             flags,
+            responder,
+        }
+    }
+
+    fn vpn_incoming(hints: Vec<String>, responder: Box<dyn Responder>) -> Incoming {
+        Incoming {
+            connection_uuid: UUID.into(),
+            connection_id: "work-vpn".into(),
+            connection_path: PATH.into(),
+            setting: vpn(),
+            hints,
+            flags: SecretAgentFlags::ALLOW_INTERACTION,
             responder,
         }
     }
@@ -691,18 +759,99 @@ mod tests {
         }
     }
 
+    fn vpn() -> SecretSetting {
+        SecretSetting::Vpn {
+            service_type: "org.freedesktop.NetworkManager.openvpn".into(),
+            user_name: None,
+        }
+    }
+
+    fn hints(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
     #[test]
     fn interactive_wifi_psk_is_forwarded() {
         let decision = decide(
             SecretAgentFlags::ALLOW_INTERACTION | SecretAgentFlags::USER_REQUESTED,
             &wifi(),
             UUID,
+            "home-5G",
+            &[],
         );
         assert_eq!(
             decision,
             RequestDecision::Forward {
                 connection: uuid(),
-                ssid: "home-5G".into(),
+                kind: SecretKind::WifiPsk {
+                    ssid: "home-5G".into(),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn interactive_vpn_password_is_forwarded() {
+        let decision = decide(
+            SecretAgentFlags::ALLOW_INTERACTION,
+            &vpn(),
+            UUID,
+            "work-vpn",
+            &hints(&["password"]),
+        );
+        assert_eq!(
+            decision,
+            RequestDecision::Forward {
+                connection: uuid(),
+                kind: SecretKind::Vpn {
+                    name: "work-vpn".into(),
+                    key: "password".into(),
+                    message: None,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn vpn_message_hint_is_not_a_secret_key() {
+        let decision = decide(
+            SecretAgentFlags::ALLOW_INTERACTION,
+            &vpn(),
+            UUID,
+            "work-vpn",
+            &hints(&["x-vpn-message:Enter your OTP", "challenge"]),
+        );
+        assert_eq!(
+            decision,
+            RequestDecision::Forward {
+                connection: uuid(),
+                kind: SecretKind::Vpn {
+                    name: "work-vpn".into(),
+                    key: "challenge".into(),
+                    message: Some("Enter your OTP".into()),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn vpn_without_hints_asks_for_a_password() {
+        let decision = decide(
+            SecretAgentFlags::ALLOW_INTERACTION,
+            &vpn(),
+            UUID,
+            "work-vpn",
+            &[],
+        );
+        assert_eq!(
+            decision,
+            RequestDecision::Forward {
+                connection: uuid(),
+                kind: SecretKind::Vpn {
+                    name: "work-vpn".into(),
+                    key: "password".into(),
+                    message: None,
+                },
             }
         );
     }
@@ -710,24 +859,23 @@ mod tests {
     #[test]
     fn requests_without_interaction_are_refused() {
         assert_eq!(
-            decide(SecretAgentFlags::REQUEST_NEW, &wifi(), UUID),
+            decide(SecretAgentFlags::REQUEST_NEW, &wifi(), UUID, "home-5G", &[]),
+            RequestDecision::NoSecrets
+        );
+        assert_eq!(
+            decide(
+                SecretAgentFlags::REQUEST_NEW,
+                &vpn(),
+                UUID,
+                "work-vpn",
+                &hints(&["password"]),
+            ),
             RequestDecision::NoSecrets
         );
     }
 
     #[test]
-    fn non_wifi_settings_are_refused() {
-        assert_eq!(
-            decide(
-                SecretAgentFlags::ALLOW_INTERACTION,
-                &SecretSetting::Vpn {
-                    service_type: "org.freedesktop.NetworkManager.openvpn".into(),
-                    user_name: None,
-                },
-                UUID,
-            ),
-            RequestDecision::NoSecrets
-        );
+    fn other_settings_are_refused() {
         assert_eq!(
             decide(
                 SecretAgentFlags::ALLOW_INTERACTION,
@@ -736,6 +884,8 @@ mod tests {
                     method: None,
                 },
                 UUID,
+                "wifi",
+                &[],
             ),
             RequestDecision::NoSecrets
         );
@@ -743,7 +893,9 @@ mod tests {
             decide(
                 SecretAgentFlags::ALLOW_INTERACTION,
                 &SecretSetting::Gsm,
-                UUID
+                UUID,
+                "mobile",
+                &[],
             ),
             RequestDecision::NoSecrets
         );
@@ -752,11 +904,23 @@ mod tests {
     #[test]
     fn unparseable_connection_uuid_is_refused() {
         assert_eq!(
-            decide(SecretAgentFlags::ALLOW_INTERACTION, &wifi(), "not-a-uuid"),
+            decide(
+                SecretAgentFlags::ALLOW_INTERACTION,
+                &wifi(),
+                "not-a-uuid",
+                "home-5G",
+                &[],
+            ),
             RequestDecision::NoSecrets
         );
         assert_eq!(
-            decide(SecretAgentFlags::ALLOW_INTERACTION, &wifi(), ""),
+            decide(
+                SecretAgentFlags::ALLOW_INTERACTION,
+                &wifi(),
+                "",
+                "home-5G",
+                &[],
+            ),
             RequestDecision::NoSecrets
         );
     }
@@ -806,6 +970,58 @@ mod tests {
             event_rx.try_recv(),
             Ok(BackendEvent::SecretRequested { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn vpn_request_skips_the_wallet_and_answers_with_vpn_secrets() {
+        let store = Arc::new(FakeStore::new());
+        store.set_psk(uuid(), "from-wallet");
+        let mut engine = engine(&store);
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+
+        let (responder, reply_rx) = fake_responder();
+        assert!(
+            engine
+                .handle_request(vpn_incoming(hints(&["password"]), responder), &event_tx)
+                .await
+                .is_none(),
+            "a VPN request must not wait for a wallet lookup"
+        );
+        assert_eq!(store.lookups(), 0);
+        let request = match event_rx.try_recv() {
+            Ok(BackendEvent::SecretRequested {
+                request,
+                connection,
+                kind,
+            }) => {
+                assert_eq!(connection, uuid());
+                assert_eq!(
+                    kind,
+                    SecretKind::Vpn {
+                        name: "work-vpn".into(),
+                        key: "password".into(),
+                        message: None,
+                    }
+                );
+                request
+            }
+            _ => panic!("expected SecretRequested"),
+        };
+
+        engine
+            .respond(
+                request,
+                SecretAnswer::Vpn("password".into(), Secret::new("s3cret".into())),
+            )
+            .await;
+
+        assert_eq!(
+            reply_rx.try_recv().unwrap(),
+            TestReply::VpnSecrets(HashMap::from([(
+                "password".to_owned(),
+                "s3cret".to_owned()
+            )]))
+        );
     }
 
     #[tokio::test]
