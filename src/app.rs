@@ -58,6 +58,8 @@ pub struct App {
     pending_profile_toast: Option<ToastId>,
     /// The browse state an imported file should return to once it is read.
     pending_import: Option<Browse>,
+    /// The profile UUID produced by an `.ovpn` import, while it is loading.
+    pending_imported: Option<Uuid>,
 }
 
 impl App {
@@ -81,6 +83,7 @@ impl App {
             pending_profile: None,
             pending_profile_toast: None,
             pending_import: None,
+            pending_imported: None,
         }
     }
 
@@ -198,6 +201,7 @@ impl App {
             BackendEvent::ImportLoaded { file_name, result } => {
                 self.apply_import_loaded(file_name, result, now)
             }
+            BackendEvent::ImportResult { result } => self.apply_import_result(result, now),
             BackendEvent::SecretRequested {
                 request,
                 connection,
@@ -287,6 +291,7 @@ impl App {
             return Vec::new();
         }
         self.pending_profile = None;
+        let imported = self.pending_imported.take() == Some(uuid);
         if let Some(id) = self.pending_profile_toast.take() {
             self.toasts.dismiss(id);
         }
@@ -311,6 +316,13 @@ impl App {
                 now,
             );
         }
+        if imported {
+            self.toast(
+                format!("Imported {}", parsed.settings.connection.id),
+                ToastLevel::Success,
+                now,
+            );
+        }
 
         let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
         self.mode = match mode {
@@ -320,6 +332,29 @@ impl App {
             other => other,
         };
         Vec::new()
+    }
+
+    /// An `.ovpn` import finished: load that profile into the editor for review.
+    fn apply_import_result(
+        &mut self,
+        result: Result<Uuid, AppError>,
+        now: Instant,
+    ) -> Vec<Command> {
+        let uuid = match result {
+            Ok(uuid) => uuid,
+            Err(error) => {
+                self.toast(format!("Import failed: {error}"), ToastLevel::Error, now);
+                return Vec::new();
+            }
+        };
+        self.pending_profile = Some(uuid);
+        self.pending_imported = Some(uuid);
+        self.pending_profile_toast = Some(self.toast_with_id(
+            "Loading imported profile…".to_owned(),
+            ToastLevel::Info,
+            now,
+        ));
+        vec![Command::LoadProfile { uuid }]
     }
 
     /// A wg-quick file arrived: parse it and open the prefilled WireGuard form.
@@ -885,6 +920,7 @@ impl App {
                         profile.kind.is_wifi()
                             || profile.kind.is_ethernet()
                             || profile.kind.is_wireguard()
+                            || profile.kind.is_openvpn()
                     });
                     if editable {
                         self.pending_profile = Some(uuid);
@@ -1246,10 +1282,13 @@ impl App {
                     self.toast("Enter a file path", ToastLevel::Warning, now);
                     return Mode::ImportPath(path);
                 }
-                self.pending_import = Some(path.return_to().clone());
-                commands.push(Command::LoadImport {
-                    path: expand_home(&typed),
-                });
+                let file = expand_home(&typed);
+                if file.extension().and_then(|extension| extension.to_str()) == Some("ovpn") {
+                    commands.push(Command::ImportOpenVpn { path: file });
+                } else {
+                    self.pending_import = Some(path.return_to().clone());
+                    commands.push(Command::LoadImport { path: file });
+                }
                 path.cancel()
             }
             Action::Escape => path.cancel(),

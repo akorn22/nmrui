@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::action::{Secret, WalletChange};
 use crate::nm::profile::{
     self, Band, IpAddress, IpMethod, IpNet, IpRoute, IpSettings, MacSetting, NewProfileKind,
+    OpenVpnConnectionType, OpenVpnDev, OpenVpnRemoteCertTls, OpenVpnSecretsEdit, OpenVpnTaDir,
     ProfileSettings, PskChange, PskFlags, PskStorage, RawSettings, SecurityEdit, SecurityMode,
     ValidProfile, WireguardKey, WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
 };
@@ -33,6 +34,7 @@ pub const HIDDEN_PUBLIC_KEY: &str = "(hidden; set a new private key to see it)";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     General,
+    OpenVpn,
     Wifi,
     Security,
     Ethernet,
@@ -48,6 +50,7 @@ impl Section {
     pub fn label(self) -> String {
         match self {
             Self::General => "General".to_owned(),
+            Self::OpenVpn => "OpenVPN".to_owned(),
             Self::Wifi => "Wi-Fi".to_owned(),
             Self::Security => "Security".to_owned(),
             Self::Ethernet => "Ethernet".to_owned(),
@@ -103,6 +106,21 @@ pub enum FieldKey {
     InterfaceName,
     Autoconnect,
     AutoconnectPriority,
+    OpenVpnConnectionType,
+    OpenVpnRemote,
+    OpenVpnProtoTcp,
+    OpenVpnDev,
+    OpenVpnUsername,
+    OpenVpnPassword,
+    OpenVpnPasswordStorage,
+    OpenVpnCa,
+    OpenVpnCert,
+    OpenVpnKey,
+    OpenVpnTa,
+    OpenVpnTaDir,
+    OpenVpnCipher,
+    OpenVpnAuth,
+    OpenVpnRemoteCertTls,
     WifiSsid,
     WifiHidden,
     WifiBand,
@@ -149,6 +167,21 @@ impl FieldKey {
             Self::InterfaceName => "connection.interface-name".to_owned(),
             Self::Autoconnect => "connection.autoconnect".to_owned(),
             Self::AutoconnectPriority => "connection.autoconnect-priority".to_owned(),
+            Self::OpenVpnConnectionType => "vpn.data.connection-type".to_owned(),
+            Self::OpenVpnRemote => "vpn.data.remote".to_owned(),
+            Self::OpenVpnProtoTcp => "vpn.data.proto-tcp".to_owned(),
+            Self::OpenVpnDev => "vpn.data.dev".to_owned(),
+            Self::OpenVpnUsername => "vpn.data.username".to_owned(),
+            Self::OpenVpnPassword => "vpn.data.password".to_owned(),
+            Self::OpenVpnPasswordStorage => "vpn.data.password-flags".to_owned(),
+            Self::OpenVpnCa => "vpn.data.ca".to_owned(),
+            Self::OpenVpnCert => "vpn.data.cert".to_owned(),
+            Self::OpenVpnKey => "vpn.data.key".to_owned(),
+            Self::OpenVpnTa => "vpn.data.ta".to_owned(),
+            Self::OpenVpnTaDir => "vpn.data.ta-dir".to_owned(),
+            Self::OpenVpnCipher => "vpn.data.cipher".to_owned(),
+            Self::OpenVpnAuth => "vpn.data.auth".to_owned(),
+            Self::OpenVpnRemoteCertTls => "vpn.data.remote-cert-tls".to_owned(),
             Self::WifiSsid => "802-11-wireless.ssid".to_owned(),
             Self::WifiHidden => "802-11-wireless.hidden".to_owned(),
             Self::WifiBand => "802-11-wireless.band".to_owned(),
@@ -202,6 +235,21 @@ impl FieldKey {
             "connection.interface-name" => Self::InterfaceName,
             "connection.autoconnect" => Self::Autoconnect,
             "connection.autoconnect-priority" => Self::AutoconnectPriority,
+            "vpn.data.connection-type" => Self::OpenVpnConnectionType,
+            "vpn.data.remote" => Self::OpenVpnRemote,
+            "vpn.data.proto-tcp" => Self::OpenVpnProtoTcp,
+            "vpn.data.dev" => Self::OpenVpnDev,
+            "vpn.data.username" => Self::OpenVpnUsername,
+            "vpn.data.password" => Self::OpenVpnPassword,
+            "vpn.data.password-flags" => Self::OpenVpnPasswordStorage,
+            "vpn.data.ca" => Self::OpenVpnCa,
+            "vpn.data.cert" => Self::OpenVpnCert,
+            "vpn.data.key" => Self::OpenVpnKey,
+            "vpn.data.ta" => Self::OpenVpnTa,
+            "vpn.data.ta-dir" => Self::OpenVpnTaDir,
+            "vpn.data.cipher" => Self::OpenVpnCipher,
+            "vpn.data.auth" => Self::OpenVpnAuth,
+            "vpn.data.remote-cert-tls" => Self::OpenVpnRemoteCertTls,
             "802-11-wireless.ssid" => Self::WifiSsid,
             "802-11-wireless.hidden" => Self::WifiHidden,
             "802-11-wireless.band" => Self::WifiBand,
@@ -634,6 +682,107 @@ impl Form<Navigate> {
             connection.autoconnect_priority().to_string(),
         ));
 
+        if let Some(vpn) = &settings.vpn {
+            fields.push(Field::text(
+                FieldKey::OpenVpnRemote,
+                "Gateway",
+                Section::OpenVpn,
+                vpn.remote.clone(),
+            ));
+            fields.push(Field::toggle(
+                FieldKey::OpenVpnProtoTcp,
+                "TCP",
+                Section::OpenVpn,
+                vpn.proto_tcp,
+            ));
+            let (devices, selected) = openvpn_dev_choices(&vpn.dev);
+            fields.push(Field::choice(
+                FieldKey::OpenVpnDev,
+                "Device",
+                Section::OpenVpn,
+                devices,
+                selected,
+            ));
+            let (types, selected) = openvpn_type_choices(&vpn.connection_type);
+            fields.push(Field::choice(
+                FieldKey::OpenVpnConnectionType,
+                "Type",
+                Section::OpenVpn,
+                types,
+                selected,
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnUsername,
+                "Username",
+                Section::OpenVpn,
+                vpn.username.clone().unwrap_or_default(),
+            ));
+            let mut password =
+                Field::secret(FieldKey::OpenVpnPassword, "Password", Section::OpenVpn);
+            password.hint = Some("unchanged".to_owned());
+            fields.push(password);
+            let (storages, selected) = storage_choices(vpn.password_flags);
+            fields.push(Field::choice(
+                FieldKey::OpenVpnPasswordStorage,
+                "Password storage",
+                Section::OpenVpn,
+                storages,
+                selected,
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnCa,
+                "CA",
+                Section::OpenVpn,
+                vpn.ca.clone().unwrap_or_default(),
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnCert,
+                "Certificate",
+                Section::OpenVpn,
+                vpn.cert.clone().unwrap_or_default(),
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnKey,
+                "Key",
+                Section::OpenVpn,
+                vpn.key.clone().unwrap_or_default(),
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnTa,
+                "TLS auth key",
+                Section::OpenVpn,
+                vpn.ta.clone().unwrap_or_default(),
+            ));
+            let (directions, selected) = openvpn_ta_dir_choices(vpn.ta_dir.as_ref());
+            fields.push(Field::choice(
+                FieldKey::OpenVpnTaDir,
+                "TLS auth direction",
+                Section::OpenVpn,
+                directions,
+                selected,
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnCipher,
+                "Cipher",
+                Section::OpenVpn,
+                vpn.cipher.clone().unwrap_or_default(),
+            ));
+            fields.push(Field::text(
+                FieldKey::OpenVpnAuth,
+                "HMAC auth",
+                Section::OpenVpn,
+                vpn.auth.clone().unwrap_or_default(),
+            ));
+            let (certs, selected) = openvpn_remote_cert_tls_choices(vpn.remote_cert_tls.as_ref());
+            fields.push(Field::choice(
+                FieldKey::OpenVpnRemoteCertTls,
+                "Remote cert TLS",
+                Section::OpenVpn,
+                certs,
+                selected,
+            ));
+        }
+
         if let Some(wireless) = &settings.wireless {
             fields.push(match std::str::from_utf8(&wireless.ssid) {
                 Ok(ssid) => Field::text(FieldKey::WifiSsid, "SSID", Section::Wifi, ssid.to_owned()),
@@ -1032,6 +1181,19 @@ impl Form<Navigate> {
         self.field(FieldKey::WireguardPrivateKey).is_some()
     }
 
+    /// Whether this form edits an OpenVPN profile.
+    #[must_use]
+    pub fn has_openvpn(&self) -> bool {
+        self.field(FieldKey::OpenVpnConnectionType).is_some()
+    }
+
+    /// The connection type selected in the OpenVPN section.
+    fn openvpn_connection_type(&self) -> OpenVpnConnectionType {
+        self.choice_value(FieldKey::OpenVpnConnectionType)
+            .map(OpenVpnConnectionType::parse)
+            .unwrap_or_default()
+    }
+
     /// The number of peer sections, derived from their field keys.
     fn peer_count(&self) -> usize {
         self.fields
@@ -1164,6 +1326,29 @@ impl Form<Navigate> {
         })
     }
 
+    /// Build the OpenVPN secrets edit from the form, when it has an OpenVPN
+    /// section.
+    #[must_use]
+    pub fn openvpn_secrets(&self) -> Option<OpenVpnSecretsEdit> {
+        if !self.has_openvpn() {
+            return None;
+        }
+        // A password typed before switching to TLS or static-key must not be
+        // written for the new type.
+        let password_mode = matches!(
+            self.openvpn_connection_type(),
+            OpenVpnConnectionType::Password | OpenVpnConnectionType::PasswordTls
+        );
+        let password = password_mode
+            .then(|| {
+                self.field(FieldKey::OpenVpnPassword)
+                    .and_then(Field::secret_value)
+                    .cloned()
+            })
+            .flatten();
+        Some(OpenVpnSecretsEdit { password })
+    }
+
     /// Turn the display values back into a settings model.
     ///
     /// Values equal to the profile's effective defaults keep their original
@@ -1246,6 +1431,53 @@ impl Form<Navigate> {
                 ethernet.assigned_mac = parse_mac(text);
             }
             after.ethernet = Some(ethernet);
+        }
+
+        if let Some(before_vpn) = &before.vpn {
+            let mut vpn = before_vpn.clone();
+            if let Some(value) = self.choice_value(FieldKey::OpenVpnConnectionType) {
+                vpn.connection_type = OpenVpnConnectionType::parse(value);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnRemote) {
+                vpn.remote = text.to_owned();
+            }
+            if let Some(value) = self.toggle_value(FieldKey::OpenVpnProtoTcp) {
+                vpn.proto_tcp = value;
+            }
+            if let Some(value) = self.choice_value(FieldKey::OpenVpnDev) {
+                vpn.dev = OpenVpnDev::parse(value);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnUsername) {
+                vpn.username = non_empty(text);
+            }
+            if let Some(value) = self.choice_value(FieldKey::OpenVpnPasswordStorage) {
+                vpn.password_flags = storage_from_key(value);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnCa) {
+                vpn.ca = non_empty(text);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnCert) {
+                vpn.cert = non_empty(text);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnKey) {
+                vpn.key = non_empty(text);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnTa) {
+                vpn.ta = non_empty(text);
+            }
+            if let Some(value) = self.choice_value(FieldKey::OpenVpnTaDir) {
+                vpn.ta_dir = openvpn_ta_dir_from_key(value);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnCipher) {
+                vpn.cipher = non_empty(text);
+            }
+            if let Some(text) = self.text(FieldKey::OpenVpnAuth) {
+                vpn.auth = non_empty(text);
+            }
+            if let Some(value) = self.choice_value(FieldKey::OpenVpnRemoteCertTls) {
+                vpn.remote_cert_tls = openvpn_remote_cert_tls_from_key(value);
+            }
+            after.vpn = Some(vpn);
         }
 
         if let Some(before_wireguard) = &before.wireguard {
@@ -1538,14 +1770,44 @@ impl<S> Form<S> {
             .map(security_mode_from_key)
     }
 
-    /// Whether `index` is hidden because the security mode is Open.
+    /// Whether `index` is hidden by the selected security or OpenVPN type.
     fn is_hidden(&self, index: usize) -> bool {
-        self.fields.get(index).is_some_and(|field| {
-            matches!(
-                field.key,
-                FieldKey::SecurityPassword | FieldKey::SecurityStorage
-            ) && self.security_mode() == Some(SecurityMode::Open)
-        })
+        let Some(field) = self.fields.get(index) else {
+            return false;
+        };
+        if matches!(
+            field.key,
+            FieldKey::SecurityPassword | FieldKey::SecurityStorage
+        ) && self.security_mode() == Some(SecurityMode::Open)
+        {
+            return true;
+        }
+
+        let Some(connection_type) = self
+            .fields
+            .iter()
+            .find(|field| field.key == FieldKey::OpenVpnConnectionType)
+            .and_then(Field::choice_value)
+            .map(OpenVpnConnectionType::parse)
+        else {
+            return false;
+        };
+        let password_mode = matches!(
+            connection_type,
+            OpenVpnConnectionType::Password | OpenVpnConnectionType::PasswordTls
+        );
+        match field.key {
+            // The TLS mode has no username/password to ask for.
+            FieldKey::OpenVpnUsername if connection_type == OpenVpnConnectionType::Tls => true,
+            FieldKey::OpenVpnPassword | FieldKey::OpenVpnPasswordStorage if !password_mode => true,
+            // A pure password mode has no client certificate.
+            FieldKey::OpenVpnCert | FieldKey::OpenVpnKey
+                if connection_type == OpenVpnConnectionType::Password =>
+            {
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether `index` can be focused and shown: not read-only and not hidden.
@@ -1778,6 +2040,23 @@ impl FormState {
             Self::Navigate(form) => form.wireguard_secrets(),
             Self::Edit(_) => None,
         }
+    }
+
+    /// The OpenVPN secrets edit, if the profile has an OpenVPN section.
+    #[must_use]
+    pub fn openvpn_secrets(&self) -> Option<OpenVpnSecretsEdit> {
+        match self {
+            Self::Navigate(form) => form.openvpn_secrets(),
+            Self::Edit(_) => None,
+        }
+    }
+
+    /// Whether this form edits an OpenVPN profile.
+    #[must_use]
+    pub fn has_openvpn(&self) -> bool {
+        self.fields()
+            .iter()
+            .any(|field| matches!(field.key, FieldKey::OpenVpnConnectionType))
     }
 
     /// Whether this form edits a WireGuard profile.
@@ -2291,6 +2570,7 @@ impl<S> ProfileEditor<S> {
         adjust(&mut settings);
         let security = self.form.security_edit();
         let wireguard = self.form.wireguard_secrets();
+        let openvpn = self.form.openvpn_secrets();
         if require_private_key
             && wireguard
                 .as_ref()
@@ -2307,6 +2587,7 @@ impl<S> ProfileEditor<S> {
             &settings,
             security.as_ref(),
             wireguard.as_ref(),
+            openvpn.as_ref(),
         ) {
             Ok(valid) => valid,
             Err(errors) => {
@@ -2750,6 +3031,104 @@ fn storage_from_key(value: &str) -> PskStorage {
         "wallet" => PskStorage::Wallet,
         "ask" => PskStorage::AskEveryTime,
         _ => PskStorage::System,
+    }
+}
+
+fn openvpn_type_choices(current: &OpenVpnConnectionType) -> (Vec<Choice>, usize) {
+    let mut choices = vec![
+        Choice::new(
+            OpenVpnConnectionType::Tls.label(),
+            OpenVpnConnectionType::Tls.as_str(),
+        ),
+        Choice::new(
+            OpenVpnConnectionType::Password.label(),
+            OpenVpnConnectionType::Password.as_str(),
+        ),
+        Choice::new(
+            OpenVpnConnectionType::PasswordTls.label(),
+            OpenVpnConnectionType::PasswordTls.as_str(),
+        ),
+        Choice::new(
+            OpenVpnConnectionType::StaticKey.label(),
+            OpenVpnConnectionType::StaticKey.as_str(),
+        ),
+    ];
+    let key = current.as_str();
+    if let Some(index) = choices.iter().position(|choice| choice.value == key) {
+        return (choices, index);
+    }
+    let index = choices.len();
+    choices.push(Choice::new(current.label(), key));
+    (choices, index)
+}
+
+fn openvpn_dev_choices(current: &OpenVpnDev) -> (Vec<Choice>, usize) {
+    let mut choices = vec![
+        Choice::new(OpenVpnDev::Tun.label(), OpenVpnDev::Tun.as_str()),
+        Choice::new(OpenVpnDev::Tap.label(), OpenVpnDev::Tap.as_str()),
+    ];
+    let key = current.as_str();
+    if let Some(index) = choices.iter().position(|choice| choice.value == key) {
+        return (choices, index);
+    }
+    let index = choices.len();
+    choices.push(Choice::new(current.label(), key));
+    (choices, index)
+}
+
+fn openvpn_ta_dir_choices(current: Option<&OpenVpnTaDir>) -> (Vec<Choice>, usize) {
+    let mut choices = vec![
+        Choice::new("None", "none"),
+        Choice::new(OpenVpnTaDir::Zero.label(), OpenVpnTaDir::Zero.as_str()),
+        Choice::new(OpenVpnTaDir::One.label(), OpenVpnTaDir::One.as_str()),
+    ];
+    let key = current.map(OpenVpnTaDir::as_str).unwrap_or("none");
+    if let Some(index) = choices.iter().position(|choice| choice.value == key) {
+        return (choices, index);
+    }
+    let index = choices.len();
+    let label = current.map(OpenVpnTaDir::label).unwrap_or(key);
+    choices.push(Choice::new(label, key));
+    (choices, index)
+}
+
+fn openvpn_ta_dir_from_key(value: &str) -> Option<OpenVpnTaDir> {
+    match value {
+        "none" => None,
+        "0" => Some(OpenVpnTaDir::Zero),
+        "1" => Some(OpenVpnTaDir::One),
+        other => Some(OpenVpnTaDir::Other(other.to_owned())),
+    }
+}
+
+fn openvpn_remote_cert_tls_choices(current: Option<&OpenVpnRemoteCertTls>) -> (Vec<Choice>, usize) {
+    let mut choices = vec![
+        Choice::new("None", "none"),
+        Choice::new(
+            OpenVpnRemoteCertTls::Server.label(),
+            OpenVpnRemoteCertTls::Server.as_str(),
+        ),
+        Choice::new(
+            OpenVpnRemoteCertTls::Client.label(),
+            OpenVpnRemoteCertTls::Client.as_str(),
+        ),
+    ];
+    let key = current.map(OpenVpnRemoteCertTls::as_str).unwrap_or("none");
+    if let Some(index) = choices.iter().position(|choice| choice.value == key) {
+        return (choices, index);
+    }
+    let index = choices.len();
+    let label = current.map(OpenVpnRemoteCertTls::label).unwrap_or(key);
+    choices.push(Choice::new(label, key));
+    (choices, index)
+}
+
+fn openvpn_remote_cert_tls_from_key(value: &str) -> Option<OpenVpnRemoteCertTls> {
+    match value {
+        "none" => None,
+        "server" => Some(OpenVpnRemoteCertTls::Server),
+        "client" => Some(OpenVpnRemoteCertTls::Client),
+        other => Some(OpenVpnRemoteCertTls::Other(other.to_owned())),
     }
 }
 

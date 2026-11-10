@@ -43,6 +43,10 @@ const WIRELESS_SECURITY: &str = "802-11-wireless-security";
 const WIRELESS_SECURITY_REF: &str = "security";
 const ETHERNET: &str = "802-3-ethernet";
 const WIREGUARD: &str = "wireguard";
+/// The `vpn` section; only the OpenVPN plugin's `data` is modelled.
+const VPN: &str = "vpn";
+/// The `vpn.service-type` of the NetworkManager-openvpn plugin.
+const OPENVPN_SERVICE: &str = "org.freedesktop.NetworkManager.openvpn";
 const IPV4: &str = "ipv4";
 const IPV6: &str = "ipv6";
 
@@ -168,6 +172,8 @@ pub struct ProfileSettings {
     pub security: Option<WirelessSecurity>,
     pub ethernet: Option<EthernetSettings>,
     pub wireguard: Option<WireguardSettings>,
+    /// The `vpn` section, only for the NetworkManager-openvpn plugin.
+    pub vpn: Option<OpenVpnSettings>,
     pub ipv4: IpSettings<Ipv4Addr>,
     pub ipv6: IpSettings<Ipv6Addr>,
 }
@@ -360,6 +366,29 @@ pub enum PskStorage {
     AskEveryTime,
 }
 
+impl PskStorage {
+    /// Parse a `password-flags` / `psk-flags` digit; unknown values mean
+    /// system storage.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "1" => Self::Wallet,
+            "2" => Self::AskEveryTime,
+            _ => Self::System,
+        }
+    }
+
+    /// The digit NetworkManager stores for this storage choice.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "0",
+            Self::Wallet => "1",
+            Self::AskEveryTime => "2",
+        }
+    }
+}
+
 impl PskFlags {
     /// Split a raw `psk-flags` value into a storage choice and extra bits.
     #[must_use]
@@ -514,6 +543,228 @@ pub struct WireguardPeer {
     pub persistent_keepalive: Option<u16>,
     /// `preshared-key-flags`; where the preshared key is stored.
     pub preshared_key_flags: PskFlags,
+}
+
+/// The `vpn.data` map of an OpenVPN profile (secrets excluded).
+///
+/// Every other `vpn.data` key, for example `challenge-response-flags`, is kept
+/// in the raw map and restored untouched by [`edit_to_map`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OpenVpnSettings {
+    /// `connection-type`.
+    pub connection_type: OpenVpnConnectionType,
+    /// `remote`, as stored (often `host:port`, possibly comma-separated).
+    pub remote: String,
+    /// `proto-tcp`; `true` writes `"yes"`, `false` removes the key.
+    pub proto_tcp: bool,
+    /// `dev`; absent means [`OpenVpnDev::Tun`].
+    pub dev: OpenVpnDev,
+    /// `username`.
+    pub username: Option<String>,
+    /// `password-flags` storage.
+    pub password_flags: PskStorage,
+    /// `ca`, a file path.
+    pub ca: Option<String>,
+    /// `cert`, a file path.
+    pub cert: Option<String>,
+    /// `key`, a file path.
+    pub key: Option<String>,
+    /// `ta`, the TLS auth key file path.
+    pub ta: Option<String>,
+    /// `ta-dir`; `None` means the key is absent, which the plugin reads as `0`.
+    pub ta_dir: Option<OpenVpnTaDir>,
+    /// `cipher`.
+    pub cipher: Option<String>,
+    /// `auth`.
+    pub auth: Option<String>,
+    /// `remote-cert-tls`; `None` means the key is absent.
+    pub remote_cert_tls: Option<OpenVpnRemoteCertTls>,
+}
+
+/// The `vpn.data.connection-type` setting.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OpenVpnConnectionType {
+    #[default]
+    Tls,
+    Password,
+    PasswordTls,
+    StaticKey,
+    /// Any other value, passed through unchanged.
+    Other(String),
+}
+
+impl OpenVpnConnectionType {
+    /// Parse a raw `connection-type`; unknown values are kept.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "tls" => Self::Tls,
+            "password" => Self::Password,
+            "password-tls" => Self::PasswordTls,
+            "static-key" => Self::StaticKey,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The value NetworkManager stores.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Tls => "tls",
+            Self::Password => "password",
+            Self::PasswordTls => "password-tls",
+            Self::StaticKey => "static-key",
+            Self::Other(value) => value,
+        }
+    }
+
+    /// Short user-facing label used in the editor's choice.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Tls => "TLS",
+            Self::Password => "Password",
+            Self::PasswordTls => "Password + TLS",
+            Self::StaticKey => "Static key",
+            Self::Other(value) => value,
+        }
+    }
+}
+
+/// The `vpn.data.dev` setting.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum OpenVpnDev {
+    #[default]
+    Tun,
+    Tap,
+    /// Any other value, passed through unchanged.
+    Other(String),
+}
+
+impl OpenVpnDev {
+    /// Parse a raw `dev`; unknown values are kept.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "tap" => Self::Tap,
+            "tun" => Self::Tun,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The value NetworkManager stores.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Tun => "tun",
+            Self::Tap => "tap",
+            Self::Other(value) => value,
+        }
+    }
+
+    /// Short user-facing label used in the editor's choice.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Tun => "Tun",
+            Self::Tap => "Tap",
+            Self::Other(value) => value,
+        }
+    }
+}
+
+/// The `vpn.data.ta-dir` setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenVpnTaDir {
+    /// Direction `0`.
+    Zero,
+    /// Direction `1`.
+    One,
+    /// Any other value, passed through unchanged.
+    Other(String),
+}
+
+impl OpenVpnTaDir {
+    /// Parse a raw `ta-dir`; unknown values are kept.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "0" => Self::Zero,
+            "1" => Self::One,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The value NetworkManager stores.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Zero => "0",
+            Self::One => "1",
+            Self::Other(value) => value,
+        }
+    }
+
+    /// Short user-facing label used in the editor's choice.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Zero => "0 (client)",
+            Self::One => "1 (server)",
+            Self::Other(value) => value,
+        }
+    }
+}
+
+/// The `vpn.data.remote-cert-tls` setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenVpnRemoteCertTls {
+    Server,
+    Client,
+    /// Any other value, passed through unchanged.
+    Other(String),
+}
+
+impl OpenVpnRemoteCertTls {
+    /// Parse a raw `remote-cert-tls`; unknown values are kept.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "server" => Self::Server,
+            "client" => Self::Client,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The value NetworkManager stores.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Server => "server",
+            Self::Client => "client",
+            Self::Other(value) => value,
+        }
+    }
+
+    /// Short user-facing label used in the editor's choice.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Server => "Server",
+            Self::Client => "Client",
+            Self::Other(value) => value,
+        }
+    }
+}
+
+/// An edit to a profile's OpenVPN secret: an optional new password.
+///
+/// A password is deliberately *not* part of [`OpenVpnSettings`]: `GetSettings`
+/// never returns secrets, so a new password can only be an editor input.
+#[derive(Debug, Clone, Default)]
+pub struct OpenVpnSecretsEdit {
+    /// A password typed in the editor; `None` means "keep the stored one".
+    pub password: Option<Secret>,
 }
 
 /// An IPv4 or IPv6 CIDR, used for WireGuard's `allowed-ips`.
@@ -814,6 +1065,9 @@ pub fn parse(raw: &RawSettings) -> ParsedProfile {
     let wireguard = raw
         .get(WIREGUARD)
         .map(|section| parse_wireguard(section, &mut warnings));
+    let vpn = raw
+        .get(VPN)
+        .and_then(|section| parse_openvpn(section, &mut warnings));
     let ipv4 = parse_ip::<Ipv4Addr>(raw.get(IPV4), IPV4, &mut warnings);
     let ipv6 = parse_ip::<Ipv6Addr>(raw.get(IPV6), IPV6, &mut warnings);
     ParsedProfile {
@@ -823,6 +1077,7 @@ pub fn parse(raw: &RawSettings) -> ParsedProfile {
             security,
             ethernet,
             wireguard,
+            vpn,
             ipv4,
             ipv6,
         },
@@ -919,6 +1174,45 @@ fn parse_wireguard(
         private_key_flags,
         peers,
     }
+}
+
+/// Parse the `vpn` section when it is the NetworkManager-openvpn plugin.
+fn parse_openvpn(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> Option<OpenVpnSettings> {
+    let service_type = take::<String>(section, VPN, "service-type", warnings)?;
+    if service_type != OPENVPN_SERVICE {
+        return None;
+    }
+    let data = take::<HashMap<String, String>>(section, VPN, "data", warnings).unwrap_or_default();
+    let value = |key: &str| data.get(key).map(String::as_str);
+    Some(OpenVpnSettings {
+        connection_type: value("connection-type")
+            .map(OpenVpnConnectionType::parse)
+            .unwrap_or_default(),
+        remote: data.get("remote").cloned().unwrap_or_default(),
+        proto_tcp: value("proto-tcp") == Some("yes"),
+        dev: value("dev").map(OpenVpnDev::parse).unwrap_or_default(),
+        username: data
+            .get("username")
+            .filter(|value| !value.is_empty())
+            .cloned(),
+        password_flags: value("password-flags")
+            .map(PskStorage::parse)
+            .unwrap_or_default(),
+        ca: data.get("ca").filter(|value| !value.is_empty()).cloned(),
+        cert: data.get("cert").filter(|value| !value.is_empty()).cloned(),
+        key: data.get("key").filter(|value| !value.is_empty()).cloned(),
+        ta: data.get("ta").filter(|value| !value.is_empty()).cloned(),
+        ta_dir: value("ta-dir").map(OpenVpnTaDir::parse),
+        cipher: data
+            .get("cipher")
+            .filter(|value| !value.is_empty())
+            .cloned(),
+        auth: data.get("auth").filter(|value| !value.is_empty()).cloned(),
+        remote_cert_tls: value("remote-cert-tls").map(OpenVpnRemoteCertTls::parse),
+    })
 }
 
 /// Decode the `peers` array (`aa{sv}`). A peer without a valid public key is
@@ -1329,6 +1623,7 @@ pub struct ValidProfile {
     settings: ProfileSettings,
     security: Option<SecurityEdit>,
     wireguard: Option<WireguardSecretsEdit>,
+    openvpn: Option<OpenVpnSecretsEdit>,
 }
 
 impl ValidProfile {
@@ -1350,6 +1645,12 @@ impl ValidProfile {
         self.wireguard.as_ref()
     }
 
+    /// The validated OpenVPN secrets edit, when the editor changed one.
+    #[must_use]
+    pub fn openvpn(&self) -> Option<&OpenVpnSecretsEdit> {
+        self.openvpn.as_ref()
+    }
+
     /// Consume the wrapper and return the settings.
     #[must_use]
     pub fn into_settings(self) -> ProfileSettings {
@@ -1368,6 +1669,7 @@ pub fn validate(
     after: &ProfileSettings,
     security: Option<&SecurityEdit>,
     wireguard: Option<&WireguardSecretsEdit>,
+    openvpn: Option<&OpenVpnSecretsEdit>,
 ) -> Result<ValidProfile, Vec<FieldError>> {
     let mut errors = Vec::new();
 
@@ -1423,6 +1725,7 @@ pub fn validate(
             settings,
             security: security.cloned(),
             wireguard: wireguard.cloned(),
+            openvpn: openvpn.cloned(),
         })
     } else {
         Err(errors)
@@ -1683,6 +1986,13 @@ pub fn edit_to_map(
         before.wireguard.as_ref(),
         settings.wireguard.as_ref(),
         after.wireguard(),
+    );
+    diff_vpn(
+        &mut map,
+        original,
+        before.vpn.as_ref(),
+        settings.vpn.as_ref(),
+        after.openvpn(),
     );
     diff_ip(&mut map, IPV4, &before.ipv4, &settings.ipv4);
     diff_ip(&mut map, IPV6, &before.ipv6, &settings.ipv6);
@@ -2055,6 +2365,129 @@ fn rebuild_peers(
     owned(rows)
 }
 
+/// Rewrite the OpenVPN `vpn.data` map, preserving keys nmru does not model.
+fn diff_vpn(
+    map: &mut RawSettings,
+    original: &RawSettings,
+    before: Option<&OpenVpnSettings>,
+    after: Option<&OpenVpnSettings>,
+    secrets: Option<&OpenVpnSecretsEdit>,
+) {
+    let (Some(before), Some(after)) = (before, after) else {
+        return;
+    };
+
+    let mut data = original
+        .get(VPN)
+        .and_then(|section| section.get("data"))
+        .and_then(decode::<HashMap<String, String>>)
+        .unwrap_or_default();
+
+    if before.connection_type != after.connection_type {
+        data.insert(
+            "connection-type".to_owned(),
+            after.connection_type.as_str().to_owned(),
+        );
+    }
+    if before.remote != after.remote {
+        write_data(&mut data, "remote", &after.remote);
+    }
+    if before.proto_tcp != after.proto_tcp {
+        write_data(
+            &mut data,
+            "proto-tcp",
+            if after.proto_tcp { "yes" } else { "" },
+        );
+    }
+    if before.dev != after.dev {
+        data.insert("dev".to_owned(), after.dev.as_str().to_owned());
+    }
+    if before.username != after.username {
+        write_data(
+            &mut data,
+            "username",
+            after.username.as_deref().unwrap_or(""),
+        );
+    }
+    let new_password = secrets.and_then(|secrets| secrets.password.as_ref());
+    if before.password_flags != after.password_flags || new_password.is_some() {
+        data.insert(
+            "password-flags".to_owned(),
+            after.password_flags.as_str().to_owned(),
+        );
+    }
+    if before.ca != after.ca {
+        write_data(&mut data, "ca", after.ca.as_deref().unwrap_or(""));
+    }
+    if before.cert != after.cert {
+        write_data(&mut data, "cert", after.cert.as_deref().unwrap_or(""));
+    }
+    if before.key != after.key {
+        write_data(&mut data, "key", after.key.as_deref().unwrap_or(""));
+    }
+    if before.ta != after.ta {
+        write_data(&mut data, "ta", after.ta.as_deref().unwrap_or(""));
+    }
+    if after.ta.is_none() {
+        // A profile without a TLS auth key has no meaningful direction.
+        if before.ta_dir.is_some() {
+            data.remove("ta-dir");
+        }
+    } else if before.ta_dir != after.ta_dir {
+        write_data(
+            &mut data,
+            "ta-dir",
+            after.ta_dir.as_ref().map(|dir| dir.as_str()).unwrap_or(""),
+        );
+    }
+    if before.cipher != after.cipher {
+        write_data(&mut data, "cipher", after.cipher.as_deref().unwrap_or(""));
+    }
+    if before.auth != after.auth {
+        write_data(&mut data, "auth", after.auth.as_deref().unwrap_or(""));
+    }
+    if before.remote_cert_tls != after.remote_cert_tls {
+        write_data(
+            &mut data,
+            "remote-cert-tls",
+            after
+                .remote_cert_tls
+                .as_ref()
+                .map(OpenVpnRemoteCertTls::as_str)
+                .unwrap_or(""),
+        );
+    }
+
+    map.entry(VPN.to_owned())
+        .or_default()
+        .insert("data".to_owned(), owned(data));
+
+    // A system-owned password lives in the profile; wallet and "ask" only
+    // change the flags and leave the secret to the agent.
+    if let Some(password) = new_password
+        && after.password_flags == PskStorage::System
+    {
+        let mut secrets_map = map
+            .get(VPN)
+            .and_then(|section| section.get("secrets"))
+            .and_then(decode::<HashMap<String, String>>)
+            .unwrap_or_default();
+        secrets_map.insert("password".to_owned(), password.expose().to_owned());
+        map.entry(VPN.to_owned())
+            .or_default()
+            .insert("secrets".to_owned(), owned(secrets_map));
+    }
+}
+
+/// Write a `vpn.data` string, removing the key when the value is empty.
+fn write_data(data: &mut HashMap<String, String>, key: &str, value: &str) {
+    if value.trim().is_empty() {
+        data.remove(key);
+    } else {
+        data.insert(key.to_owned(), value.to_owned());
+    }
+}
+
 /// The settings in `map` that carry a secret and so may need
 /// [`merge_current_secrets`] before an `Update`.
 ///
@@ -2075,6 +2508,14 @@ pub fn settings_with_secrets(map: &RawSettings) -> Vec<&'static str> {
     {
         settings.push(WIRELESS_SECURITY);
     }
+    if map.get(VPN).is_some_and(|section| {
+        section
+            .get("secrets")
+            .and_then(decode::<HashMap<String, String>>)
+            .is_some_and(|secrets| !secrets.is_empty())
+    }) {
+        settings.push(VPN);
+    }
     settings
 }
 
@@ -2083,9 +2524,10 @@ pub fn settings_with_secrets(map: &RawSettings) -> Vec<&'static str> {
 ///
 /// NetworkManager replaces *all* of a setting's secrets when an `Update` map
 /// carries any secret for that setting. So when the editor writes a new secret
-/// (a WireGuard private key or peer preshared key, or a Wi-Fi PSK), the other
-/// secrets of that setting have to be read with `GetSecrets` and copied into
-/// the map here, unless the map already writes them. `current` is the
+/// (a WireGuard private key or peer preshared key, a Wi-Fi PSK, or an OpenVPN
+/// password), the other secrets of that setting have to be read with
+/// `GetSecrets` and copied into the map here, unless the map already writes
+/// them. `current` is the
 /// [`GetSecrets`](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Settings.Connection.html)
 /// reply, keyed by setting name.
 pub fn merge_current_secrets(map: &mut RawSettings, setting: &str, current: &RawSettings) {
@@ -2116,6 +2558,27 @@ pub fn merge_current_secrets(map: &mut RawSettings, setting: &str, current: &Raw
                     .entry("psk".to_owned())
                     .or_insert_with(|| psk.clone());
             }
+        }
+        VPN => {
+            let Some(mut map_secrets) = map_section
+                .get("secrets")
+                .and_then(decode::<HashMap<String, String>>)
+            else {
+                return;
+            };
+            if map_secrets.is_empty() {
+                return;
+            }
+            let Some(current_secrets) = current_section
+                .get("secrets")
+                .and_then(decode::<HashMap<String, String>>)
+            else {
+                return;
+            };
+            for (key, value) in current_secrets {
+                map_secrets.entry(key).or_insert(value);
+            }
+            map_section.insert("secrets".to_owned(), owned(map_secrets));
         }
         _ => {}
     }

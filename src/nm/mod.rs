@@ -7,7 +7,7 @@ pub mod secrets;
 pub mod wgquick;
 pub mod worker;
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, path::Path, pin::Pin};
 
 use futures::Stream;
 use thiserror::Error;
@@ -399,6 +399,15 @@ impl SavedKind {
         matches!(self, Self::Vpn { provider } if provider == "WireGuard")
     }
 
+    /// Whether the profile is an OpenVPN tunnel.
+    ///
+    /// Only OpenVPN profiles open the typed profile editor; other VPN plugins
+    /// keep the simple rename editor.
+    #[must_use]
+    pub fn is_openvpn(&self) -> bool {
+        matches!(self, Self::Vpn { provider } if provider == "OpenVPN")
+    }
+
     /// Whether the profile's Wi-Fi PSK is agent-owned.
     ///
     /// NetworkManager ignores a stored agent-owned secret and asks a secret
@@ -599,6 +608,15 @@ pub trait NetworkBackend: Send + Sync + 'static {
         &self,
         uuid: Uuid,
     ) -> impl Future<Output = Result<RawSettings, AppError>> + Send + '_;
+
+    /// Import a `.ovpn` file through `nmcli` without activating it.
+    ///
+    /// Returns the UUID of the newly created profile, or the command's error
+    /// message when the import fails.
+    fn import_openvpn<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> impl Future<Output = Result<Uuid, AppError>> + Send + 'a;
 
     /// Replace a saved profile with a complete settings map.
     ///

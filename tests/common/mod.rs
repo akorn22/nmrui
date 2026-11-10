@@ -17,6 +17,7 @@ pub const HOME: Uuid = Uuid::from_u128(1);
 pub const OFFICE: Uuid = Uuid::from_u128(2);
 pub const WIRED: Uuid = Uuid::from_u128(3);
 pub const VPN: Uuid = Uuid::from_u128(4);
+pub const OPENVPN: Uuid = Uuid::from_u128(5);
 
 pub fn snapshot() -> Snapshot {
     Snapshot {
@@ -187,6 +188,40 @@ pub fn data() -> NetworkData {
 
 pub fn app() -> App {
     App::with_data(data(), &Config::default())
+}
+
+/// A snapshot with one saved OpenVPN profile, for the OpenVPN editor tests.
+#[allow(dead_code)]
+pub fn openvpn_snapshot() -> Snapshot {
+    Snapshot {
+        saved: vec![SavedProfile {
+            uuid: OPENVPN,
+            id: "ovpn-home".into(),
+            kind: SavedKind::Vpn {
+                provider: "OpenVPN".into(),
+            },
+            autoconnect: true,
+            active: false,
+            interface: Some("tun0".into()),
+            timestamp_unix: 1_700_000_300,
+        }],
+        vpns: vec![VpnProfile {
+            uuid: OPENVPN,
+            id: "ovpn-home".into(),
+            provider: "OpenVPN".into(),
+            active: false,
+            interface: Some("tun0".into()),
+        }],
+        ..Snapshot::default()
+    }
+}
+
+#[allow(dead_code)]
+pub fn openvpn_app() -> App {
+    App::with_data(
+        NetworkData::from_snapshot(openvpn_snapshot()),
+        &Config::default(),
+    )
 }
 
 /// Like [`app`], but the `office` saved Wi-Fi profile has an agent-owned PSK.

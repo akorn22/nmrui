@@ -16,10 +16,12 @@ use nmrs::raw::zvariant::{OwnedValue, Str, Value};
 use nmru::action::Secret;
 use nmru::nm::{
     AppError, BackendEvents, NetworkBackend, NewProfileKind, RawSettings, Snapshot, Target,
+    nmrs_backend::parse_nmcli_import_uuid,
     profile::{
-        self, Band, IpAddress, IpMethod, IpNet, IpRoute, KeyMgmt, MacSetting, ParseWarning,
-        ProfileSettings, PskChange, PskFlags, PskStorage, SecurityEdit, SecurityMode, WireguardKey,
-        WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
+        self, Band, IpAddress, IpMethod, IpNet, IpRoute, KeyMgmt, MacSetting,
+        OpenVpnConnectionType, OpenVpnDev, OpenVpnRemoteCertTls, OpenVpnSecretsEdit, OpenVpnTaDir,
+        ParseWarning, ProfileSettings, PskChange, PskFlags, PskStorage, SecurityEdit, SecurityMode,
+        WireguardKey, WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
     },
 };
 use uuid::Uuid;
@@ -40,14 +42,44 @@ fn wireguard_fixture() -> (RawSettings, ProfileSettings) {
     (raw, model)
 }
 
+fn openvpn_fixture() -> (RawSettings, ProfileSettings) {
+    let raw = settings::load("openvpn.json");
+    let model = profile::parse(&raw).settings;
+    (raw, model)
+}
+
+/// The `vpn.data` string map of a written map.
+fn vpn_data(map: &RawSettings) -> HashMap<String, String> {
+    map.get("vpn")
+        .and_then(|section| section.get("data"))
+        .and_then(|value| HashMap::<String, String>::try_from(value.try_clone().ok()?).ok())
+        .expect("vpn.data is a string map")
+}
+
+/// The `vpn.secrets` string map of a written map.
+fn vpn_secrets(map: &RawSettings) -> HashMap<String, String> {
+    map.get("vpn")
+        .and_then(|section| section.get("secrets"))
+        .and_then(|value| HashMap::<String, String>::try_from(value.try_clone().ok()?).ok())
+        .expect("vpn.secrets is a string map")
+}
+
+fn string_map(entries: &[(&str, &str)]) -> OwnedValue {
+    let map: HashMap<String, String> = entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    OwnedValue::try_from(Value::from(map)).expect("string map")
+}
+
 fn write(raw: &RawSettings, before: &ProfileSettings, after: &ProfileSettings) -> RawSettings {
-    let valid = profile::validate(before, after, None, None).expect("edited model is valid");
+    let valid = profile::validate(before, after, None, None, None).expect("edited model is valid");
     profile::edit_to_map(raw, before, &valid)
 }
 
 /// Validate a model as both the "before" and "after" state.
 fn validate(settings: &ProfileSettings) -> Result<profile::ValidProfile, Vec<profile::FieldError>> {
-    profile::validate(settings, settings, None, None)
+    profile::validate(settings, settings, None, None, None)
 }
 
 fn flags(value: &OwnedValue) -> u32 {
@@ -89,7 +121,7 @@ fn open_fixture() -> (RawSettings, ProfileSettings) {
 /// Validate `edit` against `before` and write the result over `raw`.
 fn edit_security(raw: &RawSettings, before: &ProfileSettings, edit: &SecurityEdit) -> RawSettings {
     let valid =
-        profile::validate(before, before, Some(edit), None).expect("security edit is valid");
+        profile::validate(before, before, Some(edit), None, None).expect("security edit is valid");
     profile::edit_to_map(raw, before, &valid)
 }
 
@@ -100,7 +132,7 @@ fn edit_wireguard(
     edit: &WireguardSecretsEdit,
 ) -> RawSettings {
     let valid =
-        profile::validate(before, before, None, Some(edit)).expect("wireguard edit is valid");
+        profile::validate(before, before, None, Some(edit), None).expect("wireguard edit is valid");
     profile::edit_to_map(raw, before, &valid)
 }
 
@@ -985,7 +1017,8 @@ fn changing_storage_preserves_the_extra_psk_flag_bits() {
 // ---------------------------------------------------------------------------
 
 fn security_errors(model: &ProfileSettings, edit: &SecurityEdit) -> Vec<profile::FieldError> {
-    profile::validate(model, model, Some(edit), None).expect_err("the edit should be rejected")
+    profile::validate(model, model, Some(edit), None, None)
+        .expect_err("the edit should be rejected")
 }
 
 #[test]
@@ -1044,7 +1077,7 @@ fn switching_to_ask_or_open_needs_no_password() {
             new_psk: None,
         };
         assert!(
-            profile::validate(&model, &model, Some(&edit), None).is_ok(),
+            profile::validate(&model, &model, Some(&edit), None, None).is_ok(),
             "{mode:?} with ask-every-time should not need a password"
         );
     }
@@ -1059,7 +1092,7 @@ fn an_unchanged_mode_and_storage_needs_no_password() {
         new_psk: None,
     };
 
-    assert!(profile::validate(&model, &model, Some(&edit), None).is_ok());
+    assert!(profile::validate(&model, &model, Some(&edit), None, None).is_ok());
 }
 
 #[test]
@@ -1071,7 +1104,7 @@ fn a_new_password_must_be_8_to_63_characters_or_64_hex_digits() {
             storage: PskStorage::Wallet,
             new_psk: Some(Secret::new(psk.to_owned())),
         };
-        profile::validate(&model, &model, Some(&edit), None)
+        profile::validate(&model, &model, Some(&edit), None, None)
     };
 
     assert!(check("1234567").is_err(), "seven characters is too short");
@@ -1426,6 +1459,10 @@ impl NetworkBackend for RecordingBackend {
         Ok(RawSettings::new())
     }
 
+    async fn import_openvpn(&self, _path: &std::path::Path) -> Result<Uuid, AppError> {
+        Ok(Uuid::from_u128(0x40d495b3_72b5_4cb8_8cd6_4004f9b95c21))
+    }
+
     async fn update_profile(&self, _uuid: Uuid, settings: RawSettings) -> Result<(), AppError> {
         *self.recorded.lock().expect("lock") = Some(settings);
         Ok(())
@@ -1468,4 +1505,150 @@ async fn fake_backend_receives_the_map_produced_by_edit_to_map() {
         vec!["9.9.9.9".to_owned()]
     );
     assert!(!recorded["ipv4"].contains_key("dns"));
+}
+
+// ---------------------------------------------------------------------------
+// OpenVPN
+// ---------------------------------------------------------------------------
+
+#[test]
+fn openvpn_fixture_parses_its_literal_settings() {
+    let (raw, model) = openvpn_fixture();
+    let vpn = model.vpn.as_ref().expect("OpenVPN section");
+
+    assert_eq!(vpn.connection_type, OpenVpnConnectionType::PasswordTls);
+    assert_eq!(vpn.remote, "192.0.2.30:1194");
+    assert_eq!(vpn.dev, OpenVpnDev::Tun);
+    assert!(!vpn.proto_tcp);
+    assert_eq!(vpn.ca.as_deref(), Some("/tmp/claude-1000/m5/ca.crt"));
+    assert_eq!(vpn.cert.as_deref(), Some("/tmp/claude-1000/m5/client.crt"));
+    assert_eq!(vpn.key.as_deref(), Some("/tmp/claude-1000/m5/client.key"));
+    assert_eq!(vpn.ta.as_deref(), Some("/tmp/claude-1000/m5/ta.key"));
+    assert_eq!(vpn.ta_dir, Some(OpenVpnTaDir::One));
+    assert_eq!(vpn.cipher.as_deref(), Some("AES-256-GCM"));
+    assert_eq!(vpn.auth.as_deref(), Some("SHA256"));
+    assert_eq!(vpn.remote_cert_tls, Some(OpenVpnRemoteCertTls::Server));
+    assert_eq!(vpn.password_flags, PskStorage::Wallet);
+
+    // Writing the untouched model preserves the unmodelled plugin key.
+    let written = write(&raw, &model, &model);
+    assert_eq!(
+        vpn_data(&written)
+            .get("challenge-response-flags")
+            .map(String::as_str),
+        Some("2")
+    );
+}
+
+#[test]
+fn openvpn_changing_the_cipher_keeps_every_other_data_key() {
+    let (raw, model) = openvpn_fixture();
+    let mut edited = model.clone();
+    edited.vpn.as_mut().expect("section").cipher = Some("AES-128-GCM".to_owned());
+    let written = write(&raw, &model, &edited);
+
+    let mut expected = vpn_data(&raw);
+    expected.insert("cipher".to_owned(), "AES-128-GCM".to_owned());
+    assert_eq!(vpn_data(&written), expected);
+}
+
+#[test]
+fn openvpn_system_password_writes_the_secret_and_flags() {
+    let (raw, model) = openvpn_fixture();
+    let mut edited = model.clone();
+    let vpn = edited.vpn.as_mut().expect("section");
+    vpn.username = Some("alice".to_owned());
+    vpn.password_flags = PskStorage::System;
+    let edit = OpenVpnSecretsEdit {
+        password: Some(Secret::new("s3cret".to_owned())),
+    };
+    let valid = profile::validate(&model, &edited, None, None, Some(&edit)).expect("valid edit");
+    let written = profile::edit_to_map(&raw, &model, &valid);
+
+    let data = vpn_data(&written);
+    assert_eq!(data.get("username").map(String::as_str), Some("alice"));
+    assert_eq!(data.get("password-flags").map(String::as_str), Some("0"));
+    assert_eq!(
+        vpn_secrets(&written).get("password").map(String::as_str),
+        Some("s3cret")
+    );
+}
+
+#[test]
+fn openvpn_clearing_ta_removes_ta_and_its_direction() {
+    let (raw, model) = openvpn_fixture();
+    let mut edited = model.clone();
+    let vpn = edited.vpn.as_mut().expect("section");
+    vpn.ta = None;
+    vpn.ta_dir = None;
+    let written = write(&raw, &model, &edited);
+
+    let mut expected = vpn_data(&raw);
+    expected.remove("ta");
+    expected.remove("ta-dir");
+    assert_eq!(vpn_data(&written), expected);
+}
+
+#[test]
+fn openvpn_secret_merge_copies_missing_keys_only() {
+    let mut map = RawSettings::new();
+    map.insert(
+        "vpn".to_owned(),
+        HashMap::from([("secrets".to_owned(), string_map(&[("password", "new")]))]),
+    );
+    let mut current = RawSettings::new();
+    current.insert(
+        "vpn".to_owned(),
+        HashMap::from([(
+            "secrets".to_owned(),
+            string_map(&[("password", "old"), ("http-proxy-password", "proxy")]),
+        )]),
+    );
+
+    profile::merge_current_secrets(&mut map, "vpn", &current);
+    assert_eq!(
+        vpn_secrets(&map),
+        HashMap::from([
+            ("password".to_owned(), "new".to_owned()),
+            ("http-proxy-password".to_owned(), "proxy".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn openvpn_settings_with_secrets_lists_vpn_only_when_it_writes_one() {
+    let mut map = RawSettings::new();
+    map.insert(
+        "vpn".to_owned(),
+        HashMap::from([("secrets".to_owned(), string_map(&[("password", "new")]))]),
+    );
+    assert!(profile::settings_with_secrets(&map).contains(&"vpn"));
+
+    map.get_mut("vpn").expect("section").remove("secrets");
+    assert!(!profile::settings_with_secrets(&map).contains(&"vpn"));
+}
+
+#[test]
+fn nmcli_import_uuid_parses_the_success_line() {
+    let output = "Connection 'ovpnfx' (40d495b3-72b5-4cb8-8cd6-4004f9b95c21) successfully added.\n";
+    assert_eq!(
+        parse_nmcli_import_uuid(output),
+        Some(Uuid::parse_str("40d495b3-72b5-4cb8-8cd6-4004f9b95c21").expect("literal uuid"))
+    );
+}
+
+#[test]
+fn nmcli_import_uuid_rejects_errors_and_unexpected_output() {
+    assert_eq!(
+        parse_nmcli_import_uuid("Error: failed to import VPN connection 'ovpnfx'.\n"),
+        None
+    );
+    assert_eq!(
+        parse_nmcli_import_uuid("Connection 'ovpnfx' added.\n"),
+        None
+    );
+    assert_eq!(
+        parse_nmcli_import_uuid("Connection 'ovpnfx' (not-a-uuid) successfully added.\n"),
+        None
+    );
 }

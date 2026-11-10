@@ -40,6 +40,7 @@ struct FakeBackend {
     update_fails: AtomicBool,
     add_fails: AtomicBool,
     adds: Mutex<Vec<RawSettings>>,
+    imports: Mutex<Vec<PathBuf>>,
     nudges: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
     ready: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
@@ -54,6 +55,7 @@ impl FakeBackend {
             update_fails: AtomicBool::new(false),
             add_fails: AtomicBool::new(false),
             adds: Mutex::new(Vec::new()),
+            imports: Mutex::new(Vec::new()),
             nudges: Mutex::new(None),
             ready: Mutex::new(None),
         });
@@ -80,6 +82,7 @@ impl FakeBackend {
             update_fails: AtomicBool::new(false),
             add_fails: AtomicBool::new(false),
             adds: Mutex::new(Vec::new()),
+            imports: Mutex::new(Vec::new()),
             nudges: Mutex::new(Some(nudge_rx)),
             ready: Mutex::new(Some(ready_tx)),
         });
@@ -97,6 +100,11 @@ impl FakeBackend {
     /// Every map passed to `add_profile`, in order.
     fn added(&self) -> Vec<RawSettings> {
         self.adds.lock().expect("adds lock").clone()
+    }
+
+    /// Every path passed to `import_openvpn`, in order.
+    fn imported(&self) -> Vec<PathBuf> {
+        self.imports.lock().expect("imports lock").clone()
     }
 }
 
@@ -140,6 +148,14 @@ impl NetworkBackend for FakeBackend {
 
     async fn profile_settings(&self, _uuid: uuid::Uuid) -> Result<RawSettings, AppError> {
         Ok(RawSettings::new())
+    }
+
+    async fn import_openvpn(&self, path: &std::path::Path) -> Result<Uuid, AppError> {
+        self.imports
+            .lock()
+            .expect("imports lock")
+            .push(path.to_owned());
+        Ok(Uuid::from_u128(0x40d495b3_72b5_4cb8_8cd6_4004f9b95c21))
     }
 
     async fn update_profile(
@@ -728,6 +744,30 @@ async fn load_import_reports_a_missing_file() {
         }
         _ => panic!("expected ImportLoaded"),
     }
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn import_openvpn_records_the_path_and_returns_the_uuid() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(Arc::clone(&backend));
+    let path = PathBuf::from("/tmp/ovpnfx.ovpn");
+
+    harness
+        .command(Command::ImportOpenVpn { path: path.clone() })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::ImportResult { result } => {
+            assert_eq!(
+                result,
+                Ok(Uuid::from_u128(0x40d495b3_72b5_4cb8_8cd6_4004f9b95c21))
+            );
+        }
+        _ => panic!("expected ImportResult"),
+    }
+    assert_eq!(backend.imported(), vec![path]);
 
     harness.shutdown().await;
 }

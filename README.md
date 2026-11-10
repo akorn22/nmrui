@@ -30,11 +30,13 @@ It never asks for `sudo` and does not create root-owned connection profiles.
   disconnect, forget, and saved-profile activation
 - A shared add/edit profile editor for hidden-network joins, saved-profile
   renaming (`connection.id`), autoconnect, Wi-Fi security (mode, password,
-  password storage), and WireGuard (private key, interface, peers)
+  password storage), WireGuard (private key, interface, peers), and OpenVPN
+  (`vpn.data` fields, TLS auth direction, password storage)
 - Creating new Wi-Fi, Ethernet and WireGuard profiles from a minimal template,
   and deleting a saved profile from its editor
 - Importing a wg-quick `.conf` file into a prefilled new WireGuard profile for
-  review before it is saved
+  review before it is saved, and an OpenVPN `.ovpn` file through `nmcli` into
+  the profile editor
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -111,7 +113,7 @@ Names are case-insensitive. `--theme` overrides `ui.theme`.
 | `d` | Disconnect selected connection |
 | `x` | Forget selected saved profile |
 | `a` | Toggle autoconnect |
-| `R` | Edit the selected saved profile name |
+| `R` | Edit the selected saved profile |
 | `H` | Add a hidden Wi-Fi network |
 | `n` | New Wi-Fi, Ethernet or WireGuard profile |
 | `w` | Toggle the Wi-Fi radio |
@@ -154,6 +156,14 @@ you save. Unlike nmcli, the imported profile has autoconnect off; the form
 shows this and lets you turn it back on. A family with no address is disabled,
 and its DNS entries are dropped. Saving warns when another saved profile already
 uses the interface name, but still allows it.
+
+The same prompt accepts an OpenVPN `.ovpn` file. Those imports go through
+`nmcli connection import type openvpn file <path>` (so the NetworkManager-openvpn
+plugin and its `nmcli` tool must be installed), which creates the profile
+without activating it. nmru then loads the imported profile into the editor with
+a success toast, so you can review the plugin's settings before saving anything.
+Other file names still take the wg-quick path and are rejected unless they end in
+`.conf`.
 
 From the editor, `D` deletes the profile: it opens the same confirmation as `x`,
 and confirming removes the profile (and its wallet entry) and closes the editor.
@@ -246,6 +256,25 @@ New WireGuard secrets are written **System**-owned, and a profile that already
 stores one differently keeps its flags; the wallet for WireGuard keys comes
 later. Connected WireGuard profiles are activated and deactivated exactly like
 the other saved profiles.
+
+### Editing OpenVPN profiles
+
+`R` on a saved OpenVPN profile opens the same editor with an **OpenVPN** section.
+It edits the plugin's `vpn.data` map: gateway (`remote`), TCP, device, type,
+username, password, password storage, CA, certificate, key, TLS auth key,
+TLS auth direction, cipher, HMAC auth and remote-cert TLS. Username, password
+and password storage are hidden for TLS profiles; certificate and key are hidden
+for password-only profiles. Every `vpn.data` key nmru does not model, such as
+`challenge-response-flags` or the static-key fields, is preserved when the
+profile is saved. Empty text fields remove their key.
+
+`GetSettings` never returns `vpn.secrets`, so the password field starts empty
+and means "unchanged". A new password with **System** storage is written to
+`vpn.secrets.password` together with `password-flags=0`; **Wallet** and **Ask
+every time** only change `password-flags`. Since NetworkManager replaces all VPN
+secrets when an update carries any, nmru reads `GetSecrets("vpn")` and merges
+back the secrets it does not write. Other VPN plugins keep the simple rename
+editor.
 
 ### Configurable keys
 

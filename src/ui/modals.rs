@@ -466,7 +466,7 @@ fn draw_import_path(frame: &mut Frame, ui: &Ui, area: Rect, value: &str, cursor:
         ),
         Span::styled("Path", Style::default().fg(theme.fg())),
     ]);
-    let placeholder = input_line("", 0, 0, true, "path to .conf file", theme);
+    let placeholder = input_line("", 0, 0, true, "path to .conf or .ovpn file", theme);
     let footer = "Enter load    Esc cancel";
     let content_width = text_width(&title)
         .max(line_width(&label))
@@ -489,7 +489,7 @@ fn draw_import_path(frame: &mut Frame, ui: &Ui, area: Rect, value: &str, cursor:
             cursor,
             rows[1].width as usize,
             true,
-            "path to .conf file",
+            "path to .conf or .ovpn file",
             theme,
         ))
         .style(Style::default().bg(theme.surface())),

@@ -199,6 +199,10 @@ pub enum Command {
     LoadImport {
         path: PathBuf,
     },
+    /// Import an OpenVPN `.ovpn` file through nmcli.
+    ImportOpenVpn {
+        path: PathBuf,
+    },
     /// Replace a saved profile with the map produced by the editor.
     UpdateProfile {
         uuid: Uuid,
@@ -266,6 +270,10 @@ pub enum BackendEvent {
     ImportLoaded {
         file_name: String,
         result: Result<Secret, AppError>,
+    },
+    /// An `.ovpn` import finished; `Ok` is the new profile's UUID.
+    ImportResult {
+        result: Result<Uuid, AppError>,
     },
     /// NetworkManager is asking for the Wi-Fi password of one of nmru's own
     /// connection attempts.

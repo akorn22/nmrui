@@ -1,6 +1,6 @@
 //! Concrete [`NetworkBackend`] implementation on top of `nmrs`.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 use futures::StreamExt;
 use uuid::Uuid;
@@ -31,6 +31,9 @@ const CANCEL_GRACE: Duration = Duration::from_secs(1);
 
 /// How often to re-check NetworkManager while waiting out [`CANCEL_GRACE`].
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long `nmcli connection import` may take before it is killed.
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// NetworkManager backend backed by `nmrs` and the system D-Bus.
 pub struct NmrsBackend {
@@ -483,6 +486,54 @@ impl NetworkBackend for NmrsBackend {
             .map_err(AppError::from)
     }
 
+    async fn import_openvpn(&self, path: &Path) -> Result<Uuid, AppError> {
+        use tokio::process::Command;
+
+        // Arguments are passed as a vector, never through a shell. `LC_ALL=C`
+        // keeps nmcli's success line in the format parsed below.
+        let mut command = Command::new("nmcli");
+        command
+            .arg("connection")
+            .arg("import")
+            .arg("type")
+            .arg("openvpn")
+            .arg("file")
+            .arg(path)
+            .env("LC_ALL", "C")
+            .kill_on_drop(true);
+
+        let output = tokio::time::timeout(IMPORT_TIMEOUT, command.output())
+            .await
+            .map_err(|_| AppError::Message("nmcli import timed out".into()))?
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    AppError::Message(
+                        "nmcli was not found; install NetworkManager's command-line tool".into(),
+                    )
+                } else {
+                    AppError::Message(format!("could not run nmcli: {error}"))
+                }
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            return Err(AppError::Message(if stderr.is_empty() {
+                "nmcli import failed".into()
+            } else {
+                stderr.to_owned()
+            }));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_nmcli_import_uuid(&stdout).ok_or_else(|| {
+            AppError::Message(format!(
+                "nmcli did not report a connection UUID: {}",
+                stdout.trim()
+            ))
+        })
+    }
+
     async fn update_profile(&self, uuid: Uuid, mut settings: RawSettings) -> Result<(), AppError> {
         use nmrs::raw::zbus::Proxy;
         use nmrs::raw::zvariant::{DynamicTuple, OwnedObjectPath};
@@ -611,6 +662,22 @@ fn profile_dbus_error(error: nmrs::raw::zbus::Error) -> AppError {
 /// Map a low-level D-Bus failure from the profile create path to an [`AppError`].
 fn add_dbus_error(error: nmrs::raw::zbus::Error) -> AppError {
     AppError::Backend(format!("profile create failed: {error}"))
+}
+
+/// Extract the UUID from nmcli's
+/// `Connection '<id>' (<uuid>) successfully added.` line.
+///
+/// Returns `None` for an error line or any output in another format.
+#[must_use]
+pub fn parse_nmcli_import_uuid(output: &str) -> Option<Uuid> {
+    output.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Connection '")?;
+        // The id may itself contain quotes or parentheses, so split on the
+        // last `' (` and the exact success suffix.
+        let (_, rest) = rest.rsplit_once("' (")?;
+        let (uuid, _) = rest.split_once(") successfully added.")?;
+        Uuid::parse_str(uuid).ok()
+    })
 }
 
 fn required_secret(secret: Option<&str>) -> Result<String, AppError> {

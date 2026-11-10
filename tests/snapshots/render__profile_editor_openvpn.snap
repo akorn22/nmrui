@@ -1,0 +1,44 @@
+---
+source: tests/render.rs
+expression: "render(&app, 100, 40, false)"
+---
+  󰤨 Wi-Fi 0 │ 󰈀 Ethernet 0 │ 󰦝 VPN 1 │ 󰉉 Saved 1
+╭ ╭ Profile · ovpnfx ────────────────────────────────────────────────────────────────────────────╮─╮
+│ │── General ───────────────────────────────────────────────────────────────────────────────────│ │
+│─│   Name                  ovpnfx                                                               │ │
+│ │   Interface                                                                                  │ │
+│ │   Autoconnect           off                                                                  │ │
+│ │   Priority              0                                                                    │ │
+│ │── OpenVPN ───────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Gateway               192.0.2.30:1194                                                      │ │
+│ │   TCP                   off                                                                  │ │
+│ │   Device                Tun                                                                  │ │
+│ │   Type                  Password + TLS                                                       │ │
+│ │   Username                                                                                   │ │
+│ │   Password              unchanged                                                            │ │
+│ │   Password storage      Wallet                                                               │ │
+│ │   CA                    /tmp/claude-1000/m5/ca.crt                                           │ │
+│ │   Certificate           /tmp/claude-1000/m5/client.crt                                       │ │
+│ │   Key                   /tmp/claude-1000/m5/client.key                                       │ │
+│ │   TLS auth key          /tmp/claude-1000/m5/ta.key                                           │ │
+│ │   TLS auth direction    1 (server)                                                           │ │
+│ │   Cipher                AES-256-GCM                                                          │ │
+│ │   HMAC auth             SHA256                                                               │ │
+│ │   Remote cert TLS       Server                                                               │ │
+│ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                auto                                                                 │ │
+│ │   Addresses                                                                                  │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                                                                                        │ │
+│ │   Search domains                                                                             │ │
+│ │   Routes                                                                                     │ │
+│ │   Route table                                                                                │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                auto                                                                 │ │
+│ │   Addresses                                                                                  │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                                                                                        │ │
+╰─│   Search domains                                                                             │─╯
+ E╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+ Ctrl-s save   Esc close   D delete   ⏎ edit   j next field   k previous field   Space toggle

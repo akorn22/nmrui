@@ -19,7 +19,7 @@ use nmru::{
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use uuid::Uuid;
 
-use common::{app, select_saved, select_wifi};
+use common::{app, openvpn_app, select_saved, select_wifi};
 
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 28;
@@ -294,6 +294,14 @@ fn profile_editor_wireguard() {
     let mut app = app();
     select_saved(&mut app, "wg-home");
     open_profile_editor(&mut app, common::VPN, "wireguard.json");
+    assert_snapshot!(render(&app, 100, 40, false));
+}
+
+#[test]
+fn profile_editor_openvpn() {
+    let mut app = openvpn_app();
+    select_saved(&mut app, "ovpn-home");
+    open_profile_editor(&mut app, common::OPENVPN, "openvpn.json");
     assert_snapshot!(render(&app, 100, 40, false));
 }
 

@@ -15,7 +15,7 @@ expression: "render(&app, WIDTH, HEIGHT, false)"
 │                     ││                                                                           │
 │                     ││        ╭ Import file ─────────────────────╮                               │
 │                     ││        │  Path                           │                               │
-│                     ││        │ ▏ path to .conf file             │                               │
+│                     ││        │ ▏ path to .conf or .ovpn file    │                               │
 │                     ││        │                                  │                               │
 │                     ││        │     Enter load    Esc cancel     │                               │
 │                     ││        ╰──────────────────────────────────╯                               │

@@ -207,6 +207,10 @@ async fn handle_command<B: NetworkBackend>(
             let result = read_import_file(&path);
             send(event_tx, BackendEvent::ImportLoaded { file_name, result }).await;
         }
+        Command::ImportOpenVpn { path } => {
+            let result = backend.import_openvpn(&path).await;
+            send(event_tx, BackendEvent::ImportResult { result }).await;
+        }
         Command::UpdateProfile { uuid, map, wallet } => {
             let name = crate::nm::profile::parse(&map).settings.connection.id;
             let result = backend.update_profile(uuid, map).await;

@@ -2,6 +2,9 @@
 
 mod common;
 
+#[path = "support/settings.rs"]
+mod settings;
+
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -1406,4 +1409,57 @@ fn import_path_escape_returns_to_browse() {
     app.dispatch(Action::Char('x'), now());
     app.dispatch(Action::Escape, now());
     assert!(matches!(app.mode(), Mode::Browse(_)));
+}
+
+#[test]
+fn importing_an_openvpn_file_loads_it_into_the_editor() {
+    let mut app = app();
+    let commands = open_import_path(&mut app, "/tmp/ovpnfx.ovpn");
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::ImportOpenVpn { path }] if path == &PathBuf::from("/tmp/ovpnfx.ovpn")
+    ));
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+
+    let uuid = Uuid::from_u128(0x40d495b3_72b5_4cb8_8cd6_4004f9b95c21);
+    let commands = app.handle_backend_event(BackendEvent::ImportResult { result: Ok(uuid) }, now());
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::LoadProfile { uuid: loaded }] if *loaded == uuid
+    ));
+
+    app.handle_backend_event(
+        BackendEvent::ProfileLoaded {
+            uuid,
+            result: Ok(settings::load("openvpn.json")),
+        },
+        now(),
+    );
+
+    let Mode::ProfileEditor(editor) = app.mode() else {
+        panic!("expected the imported profile editor");
+    };
+    assert_eq!(editor.uuid(), uuid);
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("Imported ovpnfx")
+    );
+}
+
+#[test]
+fn a_failed_openvpn_import_shows_the_error() {
+    let mut app = app();
+    open_import_path(&mut app, "/tmp/bad.ovpn");
+    app.handle_backend_event(
+        BackendEvent::ImportResult {
+            result: Err(AppError::Message("nmcli said no".into())),
+        },
+        now(),
+    );
+
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("Import failed: nmcli said no")
+    );
 }

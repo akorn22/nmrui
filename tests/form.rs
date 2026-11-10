@@ -315,6 +315,61 @@ fn switching_to_open_hides_the_password_and_storage_fields() {
 }
 
 #[test]
+fn openvpn_type_hides_rows_that_do_not_apply() {
+    let mut app = common::openvpn_app();
+    select_saved(&mut app, "ovpn-home");
+    open_editor(&mut app, common::OPENVPN, "openvpn.json");
+    let editor = editor(&mut app);
+
+    // Password + TLS: username, password and certificates are all relevant.
+    for key in [
+        FieldKey::OpenVpnUsername,
+        FieldKey::OpenVpnPassword,
+        FieldKey::OpenVpnPasswordStorage,
+        FieldKey::OpenVpnCert,
+        FieldKey::OpenVpnKey,
+    ] {
+        assert!(editor.form().is_visible(field_index(editor, key)));
+    }
+
+    editor.set_choice(FieldKey::OpenVpnConnectionType, 0); // TLS
+    for key in [
+        FieldKey::OpenVpnUsername,
+        FieldKey::OpenVpnPassword,
+        FieldKey::OpenVpnPasswordStorage,
+    ] {
+        assert!(!editor.form().is_visible(field_index(editor, key)));
+    }
+    assert!(
+        editor
+            .form()
+            .is_visible(field_index(editor, FieldKey::OpenVpnCert))
+    );
+
+    editor.set_choice(FieldKey::OpenVpnConnectionType, 1); // Password
+    assert!(
+        editor
+            .form()
+            .is_visible(field_index(editor, FieldKey::OpenVpnUsername))
+    );
+    assert!(
+        editor
+            .form()
+            .is_visible(field_index(editor, FieldKey::OpenVpnPassword))
+    );
+    assert!(
+        !editor
+            .form()
+            .is_visible(field_index(editor, FieldKey::OpenVpnCert))
+    );
+    assert!(
+        !editor
+            .form()
+            .is_visible(field_index(editor, FieldKey::OpenVpnKey))
+    );
+}
+
+#[test]
 fn switching_to_wallet_without_a_password_is_a_field_error() {
     let mut app = common::app();
     select_saved(&mut app, "office");
