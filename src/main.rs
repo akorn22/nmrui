@@ -18,7 +18,12 @@ use nmru::{
     cli::Cli,
     config::Config,
     keymap::{self, Keymap},
-    nm::{agent, nmrs_backend::NmrsBackend, worker},
+    nm::{
+        agent,
+        nmrs_backend::NmrsBackend,
+        secrets::{NoneStore, SecretServiceStore, SecretStore},
+        worker,
+    },
     theme::{self, Theme},
     ui::Ui,
 };
@@ -70,14 +75,30 @@ async fn main() -> color_eyre::Result<()> {
     let (command_tx, command_rx) = mpsc::channel(64);
     let (event_tx, mut event_rx) = mpsc::channel(64);
     let (agent_tx, agent_rx) = mpsc::channel(8);
+    // Open the wallet once. If it is unavailable, fall back to a store that
+    // never finds or saves anything and show one warning toast.
+    let store: Arc<dyn SecretStore> = match SecretServiceStore::connect().await {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            tracing::warn!(%error, "cannot open the wallet; passwords will not be remembered");
+            let _ = event_tx
+                .send(BackendEvent::WalletProblem {
+                    message: "wallet unavailable; passwords will not be remembered".into(),
+                    unavailable: true,
+                })
+                .await;
+            Arc::new(NoneStore)
+        }
+    };
     // Register the secret agent for the lifetime of the process. If it fails,
     // the process still runs; only agent-owned Wi-Fi profiles cannot connect.
-    let agent_error = agent::start(event_tx.clone(), agent_rx).await;
+    let agent_error = agent::start(event_tx.clone(), agent_rx, Arc::clone(&store)).await;
     let worker_handle = tokio::spawn(worker::run(
         Arc::clone(&backend),
         command_rx,
         event_tx.clone(),
         agent_tx,
+        store,
     ));
 
     if let Some(error) = agent_error {

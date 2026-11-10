@@ -35,6 +35,8 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 - Saved WireGuard / OpenVPN profile activation and deactivation
 - Wi-Fi radio toggle, autoconnect toggle, manual rescan with cooldown
 - Live updates from NetworkManager signals
+- Wi-Fi passwords are read from and saved to the Secret Service
+  (`org.freedesktop.secrets`) wallet, with a per-prompt "remember" toggle
 - Password, confirmation, details, and help overlays
 - Five built-in palettes (TokyoNight Night/Storm/Day, Catppuccin Mocha,
   Gruvbox Dark), rounded floating modals with shadows, toasts, bufferline tabs,
@@ -122,6 +124,35 @@ exists, nmru reuses that exact profile, leaves its security unchanged, and only
 marks it hidden, so the security choice is not shown. Edit works on the Saved
 tab and on a saved profile selected in any list.
 
+### Wallet
+
+When NetworkManager asks for a Wi-Fi password, nmru first looks in the Secret
+Service (`org.freedesktop.secrets`) and answers without prompting on a hit —
+including for autoconnect and for requests that are not nmru's own attempt. It
+reads the two formats desktop tools write:
+
+| Written by | Attributes | Secret |
+|---|---|---|
+| nm-applet / GNOME | `connection-uuid`, `setting-name=802-11-wireless-security`, `setting-key=psk` | the plain passphrase |
+| plasma-nm (QtKeychain) | `xdg:schema=org.qt.keychain`, `server=Network Management`, `user={uuid};802-11-wireless-security`, `type=plaintext` | a JSON object; nmru takes its `psk` |
+
+A legacy plasma-nm `type=map` item and malformed JSON are ignored. A locked or
+unavailable wallet counts as a miss: a lookup never triggers an unlock prompt
+(the desktop session unlocks the keyring), and nmru shows one warning toast.
+
+The NetworkManager password prompt has a `[x] remember in wallet` line, on by
+default and toggled with `Tab`. When it stays on, the typed password is saved
+in the nm-applet format once the connection succeeds. The line reads
+`[ ] remember (wallet unavailable)` and cannot be toggled when the wallet was
+locked or unreachable. Forgetting a saved profile deletes its stored passwords.
+If the wallet cannot be opened at startup, nmru runs without one and never
+looks up or saves passwords.
+
+All of this only applies to profiles whose password is agent-owned
+(`802-11-wireless-security.psk-flags=1`). For system-owned passwords
+(`psk-flags=0`, which is what new profiles get today) NetworkManager keeps the
+password itself and never asks an agent.
+
 ### Configurable keys
 
 Key bindings live under `[keys.<context>]`. Each context has a fixed set of
@@ -155,6 +186,7 @@ always show the keys actually in effect.
 | `overlay` | `close` |
 | `in_flight` | `cancel` |
 | `editor` | `cycle_security_next` `cycle_security_prev` |
+| `agent_prompt` | `toggle_remember` |
 
 If a user chord is also another command's default in the same context, the user
 binding wins; the other command warns only if that leaves it unbound. If two
@@ -225,8 +257,9 @@ cargo build --release
 ```
 
 Tests do not need NetworkManager. The reducer and render suites use fixed
-fixtures, and the worker suite drives a controllable `FakeBackend` for
-activation failures and cancellation.
+fixtures, the worker suite drives a controllable `FakeBackend` for activation
+failures and cancellation, and the secret-agent tests drive an in-memory
+`FakeStore`, so no test touches the session bus or the real wallet.
 
 ## License
 

@@ -98,6 +98,9 @@ pub struct NeedPassword {
 #[derive(Debug)]
 pub struct InFlight {
     started: Instant,
+    /// The agent request whose typed password waits for this attempt's
+    /// outcome before it may be saved to the wallet ("remember" was on).
+    remembered: Option<SecretRequestId>,
 }
 
 /// NetworkManager is asking for the Wi-Fi password of the current attempt.
@@ -110,6 +113,33 @@ pub struct AgentPassword {
     ssid: String,
     started: Instant,
     input: SecretInput,
+    remember: Remember,
+    /// Carried over from the in-flight state the prompt interrupted.
+    remembered: Option<SecretRequestId>,
+}
+
+/// Whether a typed Wi-Fi password should be saved to the wallet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remember {
+    /// The wallet is usable; the checkbox is on or off and can be toggled.
+    Available(bool),
+    /// No wallet is available this run; the checkbox is off and not toggleable.
+    Unavailable,
+}
+
+impl Remember {
+    /// Whether the password will be remembered.
+    #[must_use]
+    pub fn checked(self) -> bool {
+        matches!(self, Self::Available(true))
+    }
+
+    /// Flip the checkbox; a no-op when the wallet is unavailable.
+    pub fn toggle(&mut self) {
+        if let Self::Available(value) = self {
+            *value = !*value;
+        }
+    }
 }
 
 /// The last attempt failed.
@@ -200,6 +230,7 @@ impl Flow<InFlight> {
             target,
             state: InFlight {
                 started: Instant::now(),
+                remembered: None,
             },
         }
     }
@@ -207,6 +238,13 @@ impl Flow<InFlight> {
     #[must_use]
     pub fn started(&self) -> Instant {
         self.state.started
+    }
+
+    /// The agent request whose typed password should be saved if this attempt
+    /// succeeds, and dropped otherwise.
+    #[must_use]
+    pub fn remembered(&self) -> Option<SecretRequestId> {
+        self.state.remembered
     }
 
     /// Turn an in-flight flow into a failed flow while preserving metadata.
@@ -240,7 +278,12 @@ impl Flow<InFlight> {
 
     /// NetworkManager asked for this attempt's Wi-Fi password: open a prompt.
     #[must_use]
-    pub fn prompt_for_secret(self, request: SecretRequestId, ssid: String) -> Flow<AgentPassword> {
+    pub fn prompt_for_secret(
+        self,
+        request: SecretRequestId,
+        ssid: String,
+        remember: Remember,
+    ) -> Flow<AgentPassword> {
         Flow {
             attempt: self.attempt,
             target: self.target,
@@ -249,6 +292,8 @@ impl Flow<InFlight> {
                 ssid,
                 started: self.state.started,
                 input: SecretInput::new(),
+                remember,
+                remembered: self.state.remembered,
             },
         }
     }
@@ -276,21 +321,36 @@ impl Flow<AgentPassword> {
         &mut self.state.input
     }
 
+    /// The current state of the "remember in wallet" toggle.
+    #[must_use]
+    pub fn remember(&self) -> Remember {
+        self.state.remember
+    }
+
+    /// Flip the "remember in wallet" toggle (no-op when unavailable).
+    pub fn toggle_remember(&mut self) {
+        self.state.remember.toggle();
+    }
+
     /// Submit the typed password to NetworkManager and resume waiting.
     ///
     /// Consumes the prompt, so it cannot be answered twice.
     #[must_use]
     pub fn submit(self) -> (Flow<InFlight>, Command) {
         let request = self.state.request;
+        let remember = self.state.remember.checked();
         let command = Command::AnswerSecret {
             request,
-            answer: SecretAnswer::Psk(Secret::new(self.state.input.take())),
+            answer: SecretAnswer::Psk(Secret::new(self.state.input.take()), remember),
         };
+        // The new answer supersedes an earlier one (e.g. NetworkManager asked
+        // again after a wrong password): only this one may be saved.
         let next = Flow {
             attempt: self.attempt,
             target: self.target,
             state: InFlight {
                 started: self.state.started,
+                remembered: remember.then_some(request),
             },
         };
         (next, command)
@@ -322,6 +382,7 @@ impl Flow<AgentPassword> {
             target: self.target,
             state: InFlight {
                 started: self.state.started,
+                remembered: self.state.remembered,
             },
         }
     }

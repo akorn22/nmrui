@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::App;
 use crate::keymap::Context;
 use crate::nm::SecurityKind;
-use crate::state::connect::ConnectFlow;
+use crate::state::connect::{ConnectFlow, Remember};
 use crate::state::mode::{ConnectionEditor, Details, Mode};
 use crate::theme::Theme;
 use crate::ui::Ui;
@@ -56,6 +56,7 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
                 flow.ssid(),
                 flow.input().value(),
                 flow.input().cursor(),
+                flow.remember(),
             );
         }
         Mode::Connect(ConnectFlow::InFlight(flow)) => {
@@ -170,6 +171,7 @@ fn draw_agent_password(
     ssid: &str,
     value: &str,
     cursor: usize,
+    remember: Remember,
 ) {
     let theme = &ui.theme;
     let title = format!(" NetworkManager · password for {ssid} ");
@@ -183,22 +185,34 @@ fn draw_agent_password(
             Style::default().fg(theme.fg()),
         ),
     ]);
+    let remember_line = remember_line(remember, theme);
     let placeholder = input_line("", 0, 0, true, "enter password", theme);
-    let footer = "Enter submit    Esc cancel";
+    let toggle_chord = ui
+        .keymap()
+        .bindings(Context::AgentPrompt)
+        .first_chord("toggle_remember");
+    let footer = match toggle_chord {
+        Some(chord) => format!(
+            "Enter submit    {} remember    Esc cancel",
+            chord.label(ui.theme.ascii)
+        ),
+        None => "Enter submit    Esc cancel".to_owned(),
+    };
     let content_width = text_width(&title)
         .max(line_width(&label))
+        .max(line_width(&remember_line))
         .max(line_width(&placeholder))
-        .max(text_width(footer));
-    let rect = modal_rect(area, content_width, content_height(2, true));
+        .max(text_width(&footer));
+    let rect = modal_rect(area, content_width, content_height(3, true));
     let block = modal_block(title, theme.yellow(), theme);
     let inner = block.inner(rect);
     draw_shadow_and_clear(frame, rect, theme);
     frame.render_widget(block, rect);
-    if inner.height < 4 {
+    if inner.height < 5 {
         return;
     }
 
-    let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+    let rows = Layout::vertical([Constraint::Length(1); 5]).split(inner);
 
     frame.render_widget(Paragraph::new(label), rows[0]);
     frame.render_widget(
@@ -213,14 +227,35 @@ fn draw_agent_password(
         .style(Style::default().bg(theme.surface())),
         rows[1],
     );
+    frame.render_widget(Paragraph::new(remember_line), rows[2]);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             footer,
             Style::default().fg(theme.muted()),
         )))
         .alignment(Alignment::Center),
-        rows[3],
+        rows[4],
     );
+}
+
+/// The `[x] remember in wallet` row of the agent prompt.
+fn remember_line(remember: Remember, theme: &Theme) -> Line<'static> {
+    match remember {
+        Remember::Available(checked) => {
+            let mark = if checked { 'x' } else { ' ' };
+            Line::from(vec![
+                Span::styled(" ", Style::default()),
+                Span::styled(format!("[{mark}] "), Style::default().fg(theme.fg())),
+                Span::styled("remember in wallet", Style::default().fg(theme.fg())),
+            ])
+        }
+        Remember::Unavailable => Line::from(vec![
+            Span::styled(" ", Style::default()),
+            Span::styled("[ ] ", Style::default().fg(theme.muted())),
+            Span::styled("remember", Style::default().fg(theme.muted())),
+            Span::styled(" (wallet unavailable)", Style::default().fg(theme.muted())),
+        ]),
+    }
 }
 
 fn draw_filter(frame: &mut Frame, app: &App, ui: &Ui, area: Rect, query: &str, cursor: usize) {

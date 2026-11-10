@@ -12,7 +12,10 @@ use futures::stream;
 use nmru::{
     action::{AgentReply, BackendEvent, Command, Operation, SecretAnswer, SecretRequestId},
     nm::worker,
-    nm::{AppError, BackendEvents, NetworkBackend, SecurityKind, Snapshot, Target},
+    nm::{
+        AppError, BackendEvents, NetworkBackend, SecurityKind, Snapshot, Target,
+        secrets::{FakeStore, SecretStore},
+    },
     state::connect::AttemptId,
 };
 use tokio::sync::mpsc;
@@ -132,19 +135,31 @@ struct Harness {
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<BackendEvent>,
     agent_replies: mpsc::Receiver<AgentReply>,
+    store: Arc<FakeStore>,
     worker: tokio::task::JoinHandle<()>,
 }
 
 impl Harness {
     fn start(backend: Arc<FakeBackend>) -> Self {
+        Self::start_with_store(backend, Arc::new(FakeStore::new()))
+    }
+
+    fn start_with_store(backend: Arc<FakeBackend>, store: Arc<FakeStore>) -> Self {
         let (commands, command_rx) = mpsc::channel(8);
         let (event_tx, events) = mpsc::channel(8);
         let (agent_tx, agent_replies) = mpsc::channel(8);
-        let worker = tokio::spawn(worker::run(backend, command_rx, event_tx, agent_tx));
+        let worker = tokio::spawn(worker::run(
+            backend,
+            command_rx,
+            event_tx,
+            agent_tx,
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+        ));
         Self {
             commands,
             events,
             agent_replies,
+            store,
             worker,
         }
     }
@@ -314,9 +329,59 @@ async fn answer_secret_is_forwarded_to_the_agent() {
         })
         .await;
 
-    let (request, answer) = harness.agent_reply().await;
+    let AgentReply::Answer(request, answer) = harness.agent_reply().await else {
+        panic!("expected an answer");
+    };
     assert_eq!(request.get(), 3);
     assert!(matches!(answer, SecretAnswer::Cancel));
+
+    harness
+        .command(Command::CommitSecret {
+            request: SecretRequestId::new(3),
+        })
+        .await;
+    assert!(matches!(
+        harness.agent_reply().await,
+        AgentReply::Commit(request) if request.get() == 3
+    ));
+    harness
+        .command(Command::DiscardSecret {
+            request: SecretRequestId::new(4),
+        })
+        .await;
+    assert!(matches!(
+        harness.agent_reply().await,
+        AgentReply::Discard(request) if request.get() == 4
+    ));
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn forget_deletes_the_stored_password() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+    let uuid = uuid::Uuid::from_u128(9);
+
+    harness
+        .command(Command::Forget {
+            target: Target::Profile {
+                uuid,
+                interface: None,
+            },
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert_eq!(operation, Operation::Forget);
+            assert_eq!(result, Ok(()));
+        }
+        _ => panic!("expected forget OperationResult"),
+    }
+    // The refresh snapshot follows the delete.
+    let _ = harness.event().await;
+    assert_eq!(harness.store.deleted(), vec![uuid]);
 
     harness.shutdown().await;
 }

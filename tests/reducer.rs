@@ -10,7 +10,7 @@ use nmru::{
     },
     app::App,
     nm::{AppError, Target},
-    state::connect::{AttemptId, ConnectFlow},
+    state::connect::{AttemptId, ConnectFlow, Remember},
     state::mode::Mode,
     state::scan::{SCAN_COOLDOWN, ScanState},
 };
@@ -818,9 +818,192 @@ fn agent_prompt_submit_sends_psk_and_resumes_the_attempt() {
         Command::AnswerSecret { request, answer } => {
             assert_eq!(*request, SecretRequestId::new(7));
             match answer {
-                SecretAnswer::Psk(secret) => assert_eq!(secret.expose(), "hunter2"),
+                SecretAnswer::Psk(secret, remember) => {
+                    assert_eq!(secret.expose(), "hunter2");
+                    assert!(*remember, "remember is on by default");
+                }
                 _ => panic!("expected a PSK answer"),
             }
+        }
+        _ => panic!("expected AnswerSecret"),
+    }
+}
+
+/// Type "hunter2" into the open agent prompt and submit it, optionally after
+/// switching "remember" off. Returns the commands of the submit.
+fn submit_agent_password(app: &mut App, remember: bool) -> Vec<Command> {
+    for character in "hunter2".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    if !remember {
+        app.dispatch(Action::ToggleRemember, now());
+    }
+    app.dispatch(Action::Enter, now()).commands
+}
+
+fn activation_result(
+    app: &mut App,
+    attempt: AttemptId,
+    target: Target,
+    result: Result<(), AppError>,
+) -> Vec<Command> {
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt,
+            target,
+            result,
+        },
+        now(),
+    )
+}
+
+#[test]
+fn remembered_agent_password_is_committed_on_success() {
+    let mut app = app();
+    let (attempt, target) = open_agent_prompt(&mut app, 7);
+    submit_agent_password(&mut app, true);
+
+    let commands = activation_result(&mut app, attempt, target, Ok(()));
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        Command::CommitSecret { request } if *request == SecretRequestId::new(7)
+    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::DiscardSecret { .. }))
+    );
+}
+
+#[test]
+fn remembered_agent_password_is_discarded_on_failure() {
+    let mut app = app();
+    let (attempt, target) = open_agent_prompt(&mut app, 7);
+    submit_agent_password(&mut app, true);
+
+    let commands = activation_result(&mut app, attempt, target, Err(AppError::AuthFailed));
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        Command::DiscardSecret { request } if *request == SecretRequestId::new(7)
+    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::CommitSecret { .. }))
+    );
+}
+
+#[test]
+fn remembered_agent_password_is_discarded_when_the_attempt_is_cancelled() {
+    let mut app = app();
+    let _ = open_agent_prompt(&mut app, 7);
+    submit_agent_password(&mut app, true);
+
+    let commands = app.dispatch(Action::Escape, now()).commands;
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        Command::DiscardSecret { request } if *request == SecretRequestId::new(7)
+    )));
+}
+
+#[test]
+fn agent_password_without_remember_is_neither_committed_nor_discarded() {
+    let mut app = app();
+    let (attempt, target) = open_agent_prompt(&mut app, 7);
+    submit_agent_password(&mut app, false);
+
+    let commands = activation_result(&mut app, attempt, target, Ok(()));
+    assert!(!commands.iter().any(|command| matches!(
+        command,
+        Command::CommitSecret { .. } | Command::DiscardSecret { .. }
+    )));
+}
+
+#[test]
+fn only_the_latest_agent_answer_is_committed() {
+    // NetworkManager asked again (request 8) after the first answer (request 7)
+    // was rejected: only the second password may be saved.
+    let mut app = app();
+    let (attempt, target) = open_agent_prompt(&mut app, 7);
+    submit_agent_password(&mut app, true);
+    app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(8),
+            connection: Uuid::from_u128(99),
+            ssid: "neighbours".into(),
+        },
+        now(),
+    );
+    submit_agent_password(&mut app, true);
+
+    let commands = activation_result(&mut app, attempt, target, Ok(()));
+    let committed = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::CommitSecret { request } => Some(request.get()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(committed, vec![8]);
+}
+
+#[test]
+fn agent_prompt_remember_toggle_is_on_and_toggleable() {
+    let mut app = app();
+    let _ = open_agent_prompt(&mut app, 7);
+
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), Remember::Available(true));
+
+    app.dispatch(Action::ToggleRemember, now());
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), Remember::Available(false));
+
+    app.dispatch(Action::ToggleRemember, now());
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), Remember::Available(true));
+}
+
+#[test]
+fn unavailable_wallet_disables_the_remember_toggle() {
+    let mut app = app();
+    app.handle_backend_event(
+        BackendEvent::WalletProblem {
+            message: "wallet locked or unavailable; asking for passwords".into(),
+            unavailable: true,
+        },
+        now(),
+    );
+    let _ = open_agent_prompt(&mut app, 7);
+
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), Remember::Unavailable);
+
+    // Toggling is a no-op while the wallet is unavailable.
+    app.dispatch(Action::ToggleRemember, now());
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.remember(), Remember::Unavailable);
+
+    for character in "hunter2".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::AnswerSecret { answer, .. } => {
+            assert!(
+                matches!(answer, SecretAnswer::Psk(_, false)),
+                "an unavailable wallet must not remember"
+            );
         }
         _ => panic!("expected AnswerSecret"),
     }

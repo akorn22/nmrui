@@ -24,6 +24,7 @@ pub enum Action {
     CycleSecurity(i32),
     ToggleAutoconnect,
     ToggleWifi,
+    ToggleRemember,
     Rescan,
     Filter,
     Details,
@@ -93,16 +94,27 @@ impl std::fmt::Debug for Secret {
 /// How the UI answers a NetworkManager secret request.
 #[derive(Debug)]
 pub enum SecretAnswer {
-    /// Send the typed Wi-Fi passphrase back to NetworkManager.
-    Psk(Secret),
+    /// Send the typed Wi-Fi passphrase back to NetworkManager. The flag is the
+    /// "remember in wallet" toggle; when set, the agent saves it after the
+    /// activation succeeds.
+    Psk(Secret, bool),
     /// Tell NetworkManager the user cancelled the prompt.
     Cancel,
     /// Tell NetworkManager no secrets are available.
     NoSecrets,
 }
 
-/// A reply for a pending secret request, forwarded from the worker to the glue.
-pub type AgentReply = (SecretRequestId, SecretAnswer);
+/// A message from the worker to the secret agent glue.
+#[derive(Debug)]
+pub enum AgentReply {
+    /// Answer a pending NetworkManager secret request.
+    Answer(SecretRequestId, SecretAnswer),
+    /// The attempt this request belonged to succeeded: store the password that
+    /// was typed for it, if "remember" was on.
+    Commit(SecretRequestId),
+    /// The attempt failed or was cancelled: drop that password unsaved.
+    Discard(SecretRequestId),
+}
 
 /// Commands sent from the UI to the NetworkManager worker.
 #[derive(Debug)]
@@ -139,6 +151,17 @@ pub enum Command {
     AnswerSecret {
         request: SecretRequestId,
         answer: SecretAnswer,
+    },
+    /// Save the password typed for `request` to the wallet. Sent when the
+    /// connection attempt it was typed for has succeeded: NetworkManager never
+    /// sends `SaveSecrets` for agent-owned secrets obtained during activation,
+    /// so nmru decides itself.
+    CommitSecret {
+        request: SecretRequestId,
+    },
+    /// Drop the password typed for `request` without saving it.
+    DiscardSecret {
+        request: SecretRequestId,
     },
 }
 
@@ -181,5 +204,11 @@ pub enum BackendEvent {
     /// The secret agent could not be registered; show one toast and carry on.
     AgentError {
         message: String,
+    },
+    /// The wallet (Secret Service) could not be used. `unavailable` disables
+    /// the "remember" toggle for the rest of the run.
+    WalletProblem {
+        message: String,
+        unavailable: bool,
     },
 }

@@ -11,7 +11,7 @@ use crate::nm::{
     AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
     WifiNetwork,
 };
-use crate::state::connect::{AttemptId, ConnectFlow, Flow, RetryOutcome, RetryPlan};
+use crate::state::connect::{AttemptId, ConnectFlow, Flow, Remember, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
 use crate::state::mode::{
     Browse, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
@@ -45,6 +45,8 @@ pub struct App {
     last_refresh: Instant,
     next_attempt: u64,
     started: bool,
+    /// Whether the wallet reported itself locked or unavailable this run.
+    store_unavailable: bool,
 }
 
 impl App {
@@ -64,6 +66,7 @@ impl App {
             last_refresh: now,
             next_attempt: 0,
             started: false,
+            store_unavailable: false,
         }
     }
 
@@ -182,6 +185,16 @@ impl App {
                 self.toast(message, ToastLevel::Warning, now);
                 Vec::new()
             }
+            BackendEvent::WalletProblem {
+                message,
+                unavailable,
+            } => {
+                if unavailable {
+                    self.store_unavailable = true;
+                }
+                self.toast(message, ToastLevel::Warning, now);
+                Vec::new()
+            }
         }
     }
 
@@ -209,9 +222,18 @@ impl App {
                 answer: SecretAnswer::NoSecrets,
             }];
         }
-        let prompt = in_flight.prompt_for_secret(request, ssid);
+        let prompt = in_flight.prompt_for_secret(request, ssid, self.remember_state());
         self.mode = Mode::Connect(ConnectFlow::AgentPassword(prompt));
         Vec::new()
+    }
+
+    /// The remember-toggle state for a freshly opened agent prompt.
+    fn remember_state(&self) -> Remember {
+        if self.store_unavailable {
+            Remember::Unavailable
+        } else {
+            Remember::Available(true)
+        }
     }
 
     /// NetworkManager aborted a request: close the matching prompt, if open.
@@ -302,6 +324,16 @@ impl App {
             commands.push(Command::AnswerSecret {
                 request,
                 answer: SecretAnswer::NoSecrets,
+            });
+        }
+
+        // A password typed at the agent prompt with "remember" on is saved only
+        // now that the attempt is known to have worked, and dropped otherwise.
+        if let Some(request) = in_flight.remembered() {
+            commands.push(if result.is_ok() {
+                Command::CommitSecret { request }
+            } else {
+                Command::DiscardSecret { request }
             });
         }
 
@@ -820,8 +852,12 @@ impl App {
             },
             ConnectFlow::InFlight(flow) => match action {
                 Action::Escape => {
+                    let remembered = flow.remembered();
                     let (mode, command) = flow.cancel();
                     commands.push(command);
+                    if let Some(request) = remembered {
+                        commands.push(Command::DiscardSecret { request });
+                    }
                     self.toast("Connection cancelled", ToastLevel::Info, now);
                     mode
                 }
@@ -832,6 +868,10 @@ impl App {
                     let (next, command) = flow.cancel();
                     commands.push(command);
                     Mode::Connect(ConnectFlow::InFlight(next))
+                }
+                Action::ToggleRemember => {
+                    flow.toggle_remember();
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
                 }
                 Action::Enter => {
                     if flow.input().is_empty() {

@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod nmrs_backend;
+pub mod secrets;
 pub mod worker;
 
 use std::{future::Future, pin::Pin};
@@ -219,6 +220,21 @@ impl Target {
             Self::HiddenProfile { .. } => false,
             Self::WifiProfile { .. } => true,
             Self::Profile { .. } | Self::Vpn { .. } => false,
+        }
+    }
+
+    /// The saved-profile UUID, when the target carries one.
+    ///
+    /// Used to delete a stored PSK when the profile is forgotten; a
+    /// not-yet-saved Wi-Fi target has no UUID and therefore no stored item.
+    #[must_use]
+    pub fn uuid(&self) -> Option<Uuid> {
+        match self {
+            Self::Profile { uuid, .. }
+            | Self::WifiProfile { uuid, .. }
+            | Self::HiddenProfile { uuid, .. }
+            | Self::Vpn { uuid } => Some(*uuid),
+            Self::Wifi { .. } => None,
         }
     }
 }

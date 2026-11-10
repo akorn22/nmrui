@@ -13,6 +13,7 @@ use tokio::{
 };
 
 use crate::action::{AgentReply, BackendEvent, Command, Operation, Secret};
+use crate::nm::secrets::SecretStore;
 use crate::nm::{AppError, NetworkBackend};
 
 const NUDGE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -23,6 +24,7 @@ pub async fn run<B: NetworkBackend>(
     mut command_rx: mpsc::Receiver<Command>,
     event_tx: mpsc::Sender<BackendEvent>,
     agent_tx: mpsc::Sender<AgentReply>,
+    store: Arc<dyn SecretStore>,
 ) {
     let (nudge_tx, mut nudge_rx) = mpsc::unbounded_channel();
     spawn_monitor(Arc::clone(&backend), nudge_tx);
@@ -36,7 +38,7 @@ pub async fn run<B: NetworkBackend>(
             command = command_rx.recv() => {
                 let Some(command) = command else { break };
                 // Commands stay responsive while a monitor refresh is pending.
-                handle_command(command, &backend, &event_tx, &agent_tx, &mut current).await;
+                handle_command(command, &backend, &event_tx, &agent_tx, &store, &mut current).await;
             }
             nudge = nudge_rx.recv(), if monitor_open && refresh_at.is_none() => {
                 if nudge.is_some() {
@@ -66,6 +68,7 @@ async fn handle_command<B: NetworkBackend>(
     backend: &Arc<B>,
     event_tx: &mpsc::Sender<BackendEvent>,
     agent_tx: &mpsc::Sender<AgentReply>,
+    store: &Arc<dyn SecretStore>,
     current: &mut Option<(crate::state::connect::AttemptId, JoinHandle<()>)>,
 ) {
     match command {
@@ -201,17 +204,46 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
+                // The profile is gone from NetworkManager, so any PSK nmru
+                // stored (or read) for it is stale.
+                if let Some(uuid) = target.uuid()
+                    && let Err(error) = store.delete(uuid).await
+                {
+                    send(
+                        event_tx,
+                        BackendEvent::WalletProblem {
+                            message: format!("could not delete password from wallet: {error}"),
+                            unavailable: false,
+                        },
+                    )
+                    .await;
+                }
                 refresh(backend, event_tx).await;
             }
         }
         Command::AnswerSecret { request, answer } => {
-            if agent_tx.send((request, answer)).await.is_err() {
-                tracing::debug!(
-                    request = request.get(),
-                    "secret agent is not running; dropping reply"
-                );
-            }
+            forward(agent_tx, request, AgentReply::Answer(request, answer)).await;
         }
+        Command::CommitSecret { request } => {
+            forward(agent_tx, request, AgentReply::Commit(request)).await;
+        }
+        Command::DiscardSecret { request } => {
+            forward(agent_tx, request, AgentReply::Discard(request)).await;
+        }
+    }
+}
+
+/// Hand a reply to the secret agent glue; without a running agent it is dropped.
+async fn forward(
+    agent_tx: &mpsc::Sender<AgentReply>,
+    request: crate::action::SecretRequestId,
+    reply: AgentReply,
+) {
+    if agent_tx.send(reply).await.is_err() {
+        tracing::debug!(
+            request = request.get(),
+            "secret agent is not running; dropping reply"
+        );
     }
 }
 

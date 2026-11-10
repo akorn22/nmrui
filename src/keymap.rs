@@ -151,17 +151,19 @@ pub enum Context {
     Overlay,
     InFlight,
     Editor,
+    AgentPrompt,
 }
 
 impl Context {
     /// All contexts, in conflict-resolution order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Browse,
         Self::Confirm,
         Self::Failed,
         Self::Overlay,
         Self::InFlight,
         Self::Editor,
+        Self::AgentPrompt,
     ];
 
     /// Context name used in `[keys.<name>]`.
@@ -174,6 +176,7 @@ impl Context {
             Self::Overlay => "overlay",
             Self::InFlight => "in_flight",
             Self::Editor => "editor",
+            Self::AgentPrompt => "agent_prompt",
         }
     }
 
@@ -193,6 +196,7 @@ impl Context {
             Self::Overlay => &OVERLAY_COMMANDS,
             Self::InFlight => &IN_FLIGHT_COMMANDS,
             Self::Editor => &EDITOR_COMMANDS,
+            Self::AgentPrompt => &AGENT_PROMPT_COMMANDS,
         }
     }
 
@@ -204,6 +208,7 @@ impl Context {
             Self::Overlay => 3,
             Self::InFlight => 4,
             Self::Editor => 5,
+            Self::AgentPrompt => 6,
         }
     }
 }
@@ -485,6 +490,14 @@ static EDITOR_COMMANDS: [CommandSpec; 2] = [
         default_chords: &["shift+tab"],
     },
 ];
+
+static AGENT_PROMPT_COMMANDS: [CommandSpec; 1] = [CommandSpec {
+    name: "toggle_remember",
+    action: Action::ToggleRemember,
+    help: None,
+    hint: Some(hint("remember", 1)),
+    default_chords: &["Tab"],
+}];
 
 /// How a help row lays out its commands' chords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -935,8 +948,11 @@ pub fn map_key(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Action> {
 
     match mode {
         Mode::Browse(_) => keymap.browse().lookup(key),
-        Mode::Filter(_)
-        | Mode::Connect(ConnectFlow::NeedPassword(_) | ConnectFlow::AgentPassword(_)) => {
+        Mode::Filter(_) | Mode::Connect(ConnectFlow::NeedPassword(_)) => map_input(key),
+        Mode::Connect(ConnectFlow::AgentPassword(_)) => {
+            if let Some(action) = keymap.bindings(Context::AgentPrompt).lookup(key) {
+                return Some(action);
+            }
             map_input(key)
         }
         Mode::Connect(ConnectFlow::InFlight(_)) => keymap.bindings(Context::InFlight).lookup(key),
@@ -980,7 +996,7 @@ mod tests {
     use super::*;
     use crate::action::SecretRequestId;
     use crate::nm::{AppError, Target};
-    use crate::state::connect::{AttemptId, Flow, RetryPlan};
+    use crate::state::connect::{AttemptId, Flow, Remember, RetryPlan};
     use crate::state::mode::{Browse, ConfirmForget, ConnectionEditor, Details, Filter, Help};
     use uuid::Uuid;
 
@@ -1014,8 +1030,11 @@ mod tests {
             (
                 "agent_password",
                 Mode::Connect(ConnectFlow::AgentPassword(
-                    Flow::start(target(), AttemptId::new(1))
-                        .prompt_for_secret(SecretRequestId::new(1), "ssid".into()),
+                    Flow::start(target(), AttemptId::new(1)).prompt_for_secret(
+                        SecretRequestId::new(1),
+                        "ssid".into(),
+                        Remember::Available(true),
+                    ),
                 )),
             ),
             (
@@ -1230,7 +1249,8 @@ mod tests {
     fn defaults_match_the_old_matcher() {
         let keymap = Keymap::default();
         // The overlay context merges the details and help close keys, so these
-        // two pairs are the only intentional differences.
+        // two pairs are the only intentional differences. The agent prompt also
+        // binds Tab to the remember toggle, which the old matcher ignored.
         let overlay_differences = [("details", "?"), ("help", "e")];
         for (mode_name, mode) in modes() {
             for (key_name, event) in keys() {
@@ -1238,11 +1258,37 @@ mod tests {
                 let new = map_key(&event, &mode, &keymap);
                 if overlay_differences.contains(&(mode_name, key_name)) {
                     assert_eq!(new, Some(Action::Escape), "{mode_name} {key_name}");
+                } else if (mode_name, key_name) == ("agent_password", "Tab") {
+                    assert_eq!(new, Some(Action::ToggleRemember), "{mode_name} {key_name}");
                 } else {
                     assert_eq!(old, new, "mode {mode_name}, key {key_name}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn agent_prompt_tab_toggles_remember_but_typing_still_works() {
+        let keymap = Keymap::default();
+        let mode = Mode::Connect(ConnectFlow::AgentPassword(
+            Flow::start(target(), AttemptId::new(1)).prompt_for_secret(
+                SecretRequestId::new(1),
+                "ssid".into(),
+                Remember::Available(true),
+            ),
+        ));
+        assert_eq!(
+            map_key(&press(KeyCode::Tab), &mode, &keymap),
+            Some(Action::ToggleRemember)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('a')), &mode, &keymap),
+            Some(Action::Char('a'))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Enter), &mode, &keymap),
+            Some(Action::Enter)
+        );
     }
 
     #[test]
