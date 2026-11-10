@@ -33,6 +33,8 @@ It never asks for `sudo` and does not create root-owned connection profiles.
   password storage), and WireGuard (private key, interface, peers)
 - Creating new Wi-Fi, Ethernet and WireGuard profiles from a minimal template,
   and deleting a saved profile from its editor
+- Importing a wg-quick `.conf` file into a prefilled new WireGuard profile for
+  review before it is saved
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -140,6 +142,18 @@ NetworkManager with `Settings.AddConnection`, and a wallet-owned Wi-Fi password
 is stored in the Secret Service like any other. If a saved Wi-Fi profile already
 uses the same SSID, nmru still creates the profile but warns that another
 profile uses it.
+
+`i` in the chooser opens the import prompt: type the path of a wg-quick `.conf`
+file (a leading `~/` is expanded) and press `Enter`. nmru reads at most 1 MiB
+and parses the file the way `nmcli connection import type wireguard` does:
+the file stem becomes the profile and interface name, `[Interface]` keys fill
+the addresses, DNS, listen port, fwmark, MTU and table, and every `[Peer]`
+becomes a peer. The parsed values open in the normal new-WireGuard form with
+the private key and peer preshared keys masked, so nothing is created until
+you save. Unlike nmcli, the imported profile has autoconnect off; the form
+shows this and lets you turn it back on. A family with no address is disabled,
+and its DNS entries are dropped. Saving warns when another saved profile already
+uses the interface name, but still allows it.
 
 From the editor, `D` deletes the profile: it opens the same confirmation as `x`,
 and confirming removes the profile (and its wallet entry) and closes the editor.

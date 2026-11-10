@@ -316,6 +316,59 @@ fn parses_wireguard_profile() {
 }
 
 #[test]
+fn parses_peer_routes_and_route_tables() {
+    let mut raw = wireguard_map(vec![("peer-routes", OwnedValue::from(false))]);
+    raw.insert(
+        "ipv4".to_owned(),
+        HashMap::from([
+            ("method".to_owned(), owned_str("manual")),
+            ("route-table".to_owned(), OwnedValue::from(1234u32)),
+        ]),
+    );
+    raw.insert(
+        "ipv6".to_owned(),
+        HashMap::from([
+            ("method".to_owned(), owned_str("disabled")),
+            ("route-table".to_owned(), OwnedValue::from(5678u32)),
+        ]),
+    );
+
+    let model = profile::parse(&raw).settings;
+
+    assert_eq!(
+        model
+            .wireguard
+            .as_ref()
+            .expect("wireguard section")
+            .peer_routes,
+        Some(false)
+    );
+    assert_eq!(model.ipv4.route_table, Some(1234));
+    assert_eq!(model.ipv6.route_table, Some(5678));
+}
+
+#[test]
+fn peer_routes_and_route_tables_are_written_literally() {
+    let (raw, model) = wireguard_fixture();
+    let mut edited = model.clone();
+    edited.wireguard.as_mut().unwrap().peer_routes = Some(false);
+    edited.ipv4.route_table = Some(1234);
+    edited.ipv6.route_table = Some(5678);
+
+    let out = write(&raw, &model, &edited);
+
+    assert!(!bool::try_from(out["wireguard"]["peer-routes"].try_clone().unwrap()).unwrap());
+    assert_eq!(
+        u32::try_from(out["ipv4"]["route-table"].try_clone().unwrap()).unwrap(),
+        1234
+    );
+    assert_eq!(
+        u32::try_from(out["ipv6"]["route-table"].try_clone().unwrap()).unwrap(),
+        5678
+    );
+}
+
+#[test]
 fn parses_deprecated_ip_twins_when_current_keys_are_absent() {
     let mut raw = settings::load("ethernet-static.json");
     for section in ["ipv4", "ipv6"] {

@@ -1,14 +1,12 @@
 ---
 source: tests/render.rs
-assertion_line: 268
 expression: "render(&app, 100, 34, false)"
 ---
   󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
-╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────────────────────────╮
-│ ╭ New WireGuard profile ───────────────────────────────────────────────────────────────────────╮󰄬│
-│ │── General ───────────────────────────────────────────────────────────────────────────────────│󰉉│
-│─│   Name                                                                                       │ │
-│ │   Interface             wg0                                                                  │ │
+╭ ╭ New WireGuard profile ───────────────────────────────────────────────────────────────────────╮─╮
+│ │── General ───────────────────────────────────────────────────────────────────────────────────│󰄬│
+│ │   Name                                                                                       │󰉉│
+│─│   Interface             wg0                                                                  │ │
 │ │   Autoconnect           off                                                                  │ │
 │ │   Priority              0                                                                    │ │
 │ │── WireGuard ─────────────────────────────────────────────────────────────────────────────────│ │
@@ -17,6 +15,7 @@ expression: "render(&app, 100, 34, false)"
 │ │   Listen port                                                                                │ │
 │ │   MTU                                                                                        │ │
 │ │   Fwmark                                                                                     │ │
+│ │   Peer routes           on                                                                   │ │
 │ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
 │ │   Method                manual                                                               │ │
 │ │   Addresses                                                                                  │ │
@@ -24,6 +23,7 @@ expression: "render(&app, 100, 34, false)"
 │ │   DNS                                                                                        │ │
 │ │   Search domains                                                                             │ │
 │ │   Routes                                                                                     │ │
+│ │   Route table                                                                                │ │
 │ │   Ignore automatic DNS  off                                                                  │ │
 │ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
 │ │   Method                disabled                                                             │ │
@@ -32,8 +32,7 @@ expression: "render(&app, 100, 34, false)"
 │ │   DNS                                                                                        │ │
 │ │   Search domains                                                                             │ │
 │ │   Routes                                                                                     │ │
-│ │   Ignore automatic DNS  off                                                                  │ │
-│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
-╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
- NEW │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
+│ │   Route table                                                                                │ │
+╰─│   Ignore automatic DNS  off                                                                  │─╯
+ N╰──────────────────────────────────────────────────────────────────────────────────────────────╯
  Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Ctrl-g generate key

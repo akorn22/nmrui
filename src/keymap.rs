@@ -492,7 +492,7 @@ static IN_FLIGHT_COMMANDS: [CommandSpec; 1] = [CommandSpec {
     default_chords: &["Esc"],
 }];
 
-static CHOOSER_COMMANDS: [CommandSpec; 7] = [
+static CHOOSER_COMMANDS: [CommandSpec; 8] = [
     CommandSpec {
         name: "move_down",
         action: Action::Move(1),
@@ -527,6 +527,13 @@ static CHOOSER_COMMANDS: [CommandSpec; 7] = [
         help: None,
         hint: None,
         default_chords: &["g"],
+    },
+    CommandSpec {
+        name: "import",
+        action: Action::ImportFile,
+        help: None,
+        hint: None,
+        default_chords: &["i"],
     },
     CommandSpec {
         name: "confirm",
@@ -1219,6 +1226,7 @@ pub fn map_key(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Action> {
             }
         }
         Mode::Chooser(_) => keymap.bindings(Context::Chooser).lookup(key),
+        Mode::ImportPath(_) => map_input(key),
         Mode::Details(_) | Mode::Help(_) => keymap.bindings(Context::Overlay).lookup(key),
     }
 }
@@ -1252,7 +1260,7 @@ mod tests {
     use crate::state::connect::{AttemptId, Flow, Remember, RetryPlan};
     use crate::state::form::{Existing, ProfileEditor};
     use crate::state::mode::{
-        Browse, Chooser, ConfirmForget, ConnectionEditor, Details, Filter, Help,
+        Browse, Chooser, ConfirmForget, ConnectionEditor, Details, Filter, Help, ImportPath,
     };
     use uuid::Uuid;
 
@@ -1322,6 +1330,10 @@ mod tests {
                     "office",
                     Browse::new(),
                 )),
+            ),
+            (
+                "import_path",
+                Mode::ImportPath(ImportPath::new(Browse::new())),
             ),
             (
                 "details",
@@ -1444,6 +1456,7 @@ mod tests {
                 }
             }
             Mode::ProfileEditor(_) | Mode::NewProfileEditor(_) | Mode::Chooser(_) => None,
+            Mode::ImportPath(_) => old_map_input(key),
             Mode::Details(_) => match key.code {
                 KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => Some(Action::Escape),
                 _ => None,
@@ -1781,6 +1794,10 @@ mod tests {
         assert_eq!(
             map_key(&press(KeyCode::Char('g')), &chooser, &keymap),
             Some(Action::SelectNewProfile(NewProfileKind::Wireguard))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('i')), &chooser, &keymap),
+            Some(Action::ImportFile)
         );
         assert_eq!(
             map_key(&press(KeyCode::Char('j')), &chooser, &keymap),

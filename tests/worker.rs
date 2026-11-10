@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -639,6 +640,94 @@ async fn a_failed_add_does_not_touch_the_wallet() {
         _ => panic!("expected a failed AddProfile"),
     }
     assert!(harness.store.stored().is_empty());
+
+    harness.shutdown().await;
+}
+
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Write `contents` to a uniquely named temporary file.
+fn temp_file(name: &str, contents: &[u8]) -> (PathBuf, PathBuf) {
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let directory = std::env::temp_dir().join(format!(
+        "nmru-worker-import-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("temp dir");
+    let path = directory.join(name);
+    std::fs::write(&path, contents).expect("write temp file");
+    (directory, path)
+}
+
+#[tokio::test]
+async fn load_import_reads_a_file_into_a_secret() {
+    let contents = "[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n";
+    let (directory, path) = temp_file("wg0.conf", contents.as_bytes());
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+
+    harness.command(Command::LoadImport { path }).await;
+
+    match harness.event().await {
+        BackendEvent::ImportLoaded { file_name, result } => {
+            assert_eq!(file_name, "wg0.conf");
+            assert_eq!(result.expect("read file").expose(), contents);
+        }
+        _ => panic!("expected ImportLoaded"),
+    }
+
+    std::fs::remove_dir_all(directory).expect("clean temp dir");
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn load_import_rejects_a_file_over_one_mib() {
+    let contents = vec![b'a'; 1024 * 1024 + 1];
+    let (directory, path) = temp_file("big.conf", &contents);
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+
+    harness.command(Command::LoadImport { path }).await;
+
+    match harness.event().await {
+        BackendEvent::ImportLoaded { file_name, result } => {
+            assert_eq!(file_name, "big.conf");
+            let error = result.expect_err("oversized file must fail");
+            assert!(
+                error.to_string().contains("larger than 1 MiB"),
+                "unexpected error: {error}"
+            );
+        }
+        _ => panic!("expected ImportLoaded"),
+    }
+
+    std::fs::remove_dir_all(directory).expect("clean temp dir");
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn load_import_reports_a_missing_file() {
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!(
+        "nmru-worker-import-missing-{}-{unique}.conf",
+        std::process::id()
+    ));
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+
+    harness.command(Command::LoadImport { path }).await;
+
+    match harness.event().await {
+        BackendEvent::ImportLoaded { file_name, result } => {
+            assert!(file_name.ends_with(".conf"));
+            let error = result.expect_err("missing file must fail");
+            assert!(
+                error.to_string().contains("cannot read"),
+                "unexpected error: {error}"
+            );
+        }
+        _ => panic!("expected ImportLoaded"),
+    }
 
     harness.shutdown().await;
 }

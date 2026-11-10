@@ -4,6 +4,7 @@ pub mod agent;
 pub mod nmrs_backend;
 pub mod profile;
 pub mod secrets;
+pub mod wgquick;
 pub mod worker;
 
 use std::{future::Future, pin::Pin};

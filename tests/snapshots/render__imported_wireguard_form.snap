@@ -1,0 +1,46 @@
+---
+source: tests/render.rs
+expression: "render(&app, 100, 42, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────────────────────────╮
+│ ╭ New WireGuard profile ───────────────────────────────────────────────────────────────────────╮󰄬│
+│ │── General ───────────────────────────────────────────────────────────────────────────────────│󰉉│
+│─│   Name                  wg0                                                                  │ │
+│ │   Interface             wg0                                                                  │ │
+│ │   Autoconnect           off                                                                  │ │
+│ │   Priority              0                                                                    │ │
+│ │── WireGuard ─────────────────────────────────────────────────────────────────────────────────│ │
+│ │ • Private key           ••••••••••••••••••••••••••••••••••••••••••••                         │ │
+│ │ • Public key            hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=                         │ │
+│ │   Listen port           51820                                                                │ │
+│ │   MTU                   1380                                                                 │ │
+│ │   Fwmark                16                                                                   │ │
+│ │   Peer routes           on                                                                   │ │
+│ │── Peer 1 ────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Public key            hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=                         │ │
+│ │   Endpoint              192.0.2.10:51820                                                     │ │
+│ │   Allowed IPs           10.99.0.0/24, fd99::/64                                              │ │
+│ │   Keepalive             25                                                                   │ │
+│ │   Preshared key                                                                              │ │
+│ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                                               │ │
+│ │   Addresses             10.99.0.2/24                                                         │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                   10.99.0.1                                                            │ │
+│ │   Search domains        example.org                                                          │ │
+│ │   Routes                                                                                     │ │
+│ │   Route table                                                                                │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                                               │ │
+│ │   Addresses             fd99::2/64                                                           │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                   fd99::1                                                              │ │
+│ │   Search domains        example.org                                                          │ │
+│ │   Routes                                                                                     │ │
+│ │   Route table                                                                                │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+╰─╰──────────────────────────────────────────────────────────────────────────────────────────────╯─╯
+ NEW │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
+ Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Ctrl-g generate key

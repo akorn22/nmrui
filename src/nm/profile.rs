@@ -492,6 +492,9 @@ pub struct WireguardSettings {
     pub mtu: Option<u32>,
     /// `fwmark`; `None` means unset.
     pub fwmark: Option<u32>,
+    /// `peer-routes`; `Some(false)` keeps NetworkManager from installing
+    /// routes for the peers' allowed IPs.
+    pub peer_routes: Option<bool>,
     /// `private-key-flags`; where the private key is stored.
     pub private_key_flags: PskFlags,
     /// `peers` (`aa{sv}`).
@@ -691,6 +694,8 @@ pub struct IpSettings<A> {
     pub dns: Vec<String>,
     pub dns_search: Vec<String>,
     pub routes: Vec<IpRoute<A>>,
+    /// `route-table`; `None` means NetworkManager's default.
+    pub route_table: Option<u32>,
     /// `ignore-auto-dns`; `None` means the default (`false`).
     pub ignore_auto_dns: Option<bool>,
 }
@@ -704,6 +709,7 @@ impl<A> Default for IpSettings<A> {
             dns: Vec::new(),
             dns_search: Vec::new(),
             routes: Vec::new(),
+            route_table: None,
             ignore_auto_dns: None,
         }
     }
@@ -900,6 +906,7 @@ fn parse_wireguard(
         .and_then(|value| u16::try_from(value).ok());
     let mtu = take::<u32>(section, WIREGUARD, "mtu", warnings);
     let fwmark = take::<u32>(section, WIREGUARD, "fwmark", warnings);
+    let peer_routes = take::<bool>(section, WIREGUARD, "peer-routes", warnings);
     let private_key_flags = take::<u32>(section, WIREGUARD, "private-key-flags", warnings)
         .map(PskFlags::from_bits)
         .unwrap_or_default();
@@ -908,6 +915,7 @@ fn parse_wireguard(
         listen_port,
         mtu,
         fwmark,
+        peer_routes,
         private_key_flags,
         peers,
     }
@@ -1058,6 +1066,8 @@ fn parse_ip<A: IpFamily>(
 
     let ignore_auto_dns = take::<bool>(section, name, "ignore-auto-dns", warnings);
 
+    let route_table = take::<u32>(section, name, "route-table", warnings);
+
     IpSettings {
         method,
         addresses,
@@ -1065,6 +1075,7 @@ fn parse_ip<A: IpFamily>(
         dns,
         dns_search,
         routes,
+        route_table,
         ignore_auto_dns,
     }
 }
@@ -1884,7 +1895,14 @@ fn diff_wireguard(
     secrets: Option<&WireguardSecretsEdit>,
 ) {
     let Some(after) = after else {
-        for key in ["listen-port", "mtu", "fwmark", "private-key-flags", "peers"] {
+        for key in [
+            "listen-port",
+            "mtu",
+            "fwmark",
+            "peer-routes",
+            "private-key-flags",
+            "peers",
+        ] {
             remove_key(map, WIREGUARD, key);
         }
         return;
@@ -1905,6 +1923,14 @@ fn diff_wireguard(
     }
     if before.and_then(|value| value.fwmark) != after.fwmark {
         write_scalar(map, WIREGUARD, "fwmark", after.fwmark.map(OwnedValue::from));
+    }
+    if before.and_then(|value| value.peer_routes) != after.peer_routes {
+        write_scalar(
+            map,
+            WIREGUARD,
+            "peer-routes",
+            after.peer_routes.map(OwnedValue::from),
+        );
     }
 
     let private_key_flags_changed = before
@@ -2181,6 +2207,14 @@ fn diff_ip<A: IpFamily>(
             Some(route_data(&after.routes))
         };
         write_pair(map, name, "route-data", "routes", value);
+    }
+    if before.route_table != after.route_table {
+        write_scalar(
+            map,
+            name,
+            "route-table",
+            after.route_table.map(OwnedValue::from),
+        );
     }
     if before.ignore_auto_dns != after.ignore_auto_dns {
         write_scalar(

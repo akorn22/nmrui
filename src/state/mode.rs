@@ -513,6 +513,54 @@ impl Chooser {
     pub fn select(self, kind: NewProfileKind) -> Mode {
         Mode::NewProfileEditor(ProfileEditor::new_profile(kind, self.return_to))
     }
+
+    /// Open the path prompt for importing a file.
+    #[must_use]
+    pub fn import(self) -> Mode {
+        Mode::ImportPath(ImportPath::new(self.return_to))
+    }
+}
+
+/// A one-line prompt for the path of a wg-quick file to import.
+#[derive(Debug)]
+pub struct ImportPath {
+    input: Input,
+    return_to: Browse,
+}
+
+impl ImportPath {
+    #[must_use]
+    pub fn new(return_to: Browse) -> Self {
+        Self {
+            input: Input::default(),
+            return_to,
+        }
+    }
+
+    #[must_use]
+    pub fn query(&self) -> &str {
+        self.input.value()
+    }
+
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        self.input.cursor()
+    }
+
+    pub fn input_mut(&mut self) -> &mut Input {
+        &mut self.input
+    }
+
+    #[must_use]
+    pub fn return_to(&self) -> &Browse {
+        &self.return_to
+    }
+
+    /// Cancel the prompt and return to the list it was opened over.
+    #[must_use]
+    pub fn cancel(self) -> Mode {
+        Mode::Browse(self.return_to)
+    }
 }
 
 /// Exactly one interaction mode is active at a time.
@@ -528,6 +576,7 @@ pub enum Mode {
     Connect(ConnectFlow),
     ConfirmForget(ConfirmForget),
     Chooser(Chooser),
+    ImportPath(ImportPath),
     Editor(ConnectionEditor),
     ProfileEditor(ProfileEditor<Existing>),
     NewProfileEditor(ProfileEditor<New>),
@@ -548,6 +597,7 @@ impl Mode {
             Self::Connect(ConnectFlow::Failed(_)) => "FAILED",
             Self::ConfirmForget(_) => "CONFIRM",
             Self::Chooser(_) => "NEW",
+            Self::ImportPath(_) => "IMPORT",
             Self::Editor(editor) => editor.kind().label(),
             Self::ProfileEditor(_) => "EDIT",
             Self::NewProfileEditor(_) => "NEW",
@@ -565,6 +615,7 @@ impl Mode {
                 | Self::Connect(ConnectFlow::NeedPassword(_))
                 | Self::Connect(ConnectFlow::AgentPassword(_))
                 | Self::Editor(_)
+                | Self::ImportPath(_)
         ) || matches!(self, Self::ProfileEditor(editor) if editor.is_editing())
             || matches!(self, Self::NewProfileEditor(editor) if editor.is_editing())
     }
@@ -578,6 +629,7 @@ impl Mode {
             Self::Connect(_) => None,
             Self::ConfirmForget(confirm) => confirm.filter(),
             Self::Chooser(chooser) => chooser.return_to.filter(),
+            Self::ImportPath(path) => path.return_to.filter(),
             Self::Editor(editor) => editor.filter(),
             Self::ProfileEditor(editor) => editor.filter(),
             Self::NewProfileEditor(editor) => editor.filter(),

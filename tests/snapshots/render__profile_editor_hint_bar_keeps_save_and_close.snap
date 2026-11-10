@@ -19,10 +19,10 @@ expression: "render(&app, 80, 24, false)"
 │ │   DNS                   1.1.1.1, 9.9.9.9                                 │ │
 │ │   Search domains        example.org                                      │ │
 │ │   Routes                172.16.0.0/12 192.168.50.254 100                 │ │
+│ │   Route table                                                            │ │
 │ │   Ignore automatic DNS  on                                               │ │
 │ │── IPv6 ──────────────────────────────────────────────────────────────────│ │
 │ │   Method                manual                                           │ │
-│ │   Addresses             fd00::10/64                                      │ │
-╰─│   Gateway               fd00::1                                          │─╯
+╰─│   Addresses             fd00::10/64                                      │─╯
  E╰──────────────────────────────────────────────────────────────────────────╯
  Ctrl-s save   Esc close   D delete   ⏎ edit   j next field   k previous field

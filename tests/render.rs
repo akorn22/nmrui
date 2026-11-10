@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use insta::assert_snapshot;
 use nmru::{
-    action::{Action, BackendEvent, SecretRequestId},
+    action::{Action, BackendEvent, Secret, SecretRequestId},
     app::App,
     nm::{NewProfileKind, RawSettings},
     state::form::{Existing, FieldKey, New},
@@ -187,6 +187,35 @@ fn new_profile_chooser() {
     let mut app = app();
     dispatch(&mut app, Action::NewProfile);
     assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn import_path_prompt() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::ImportFile);
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn imported_wireguard_form() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::ImportFile);
+    for character in "~/wg0.conf".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    dispatch(&mut app, Action::Enter);
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "wg0.conf".into(),
+            result: Ok(Secret::new(
+                include_str!("fixtures/wgquick/wg0.conf").into(),
+            )),
+        },
+        Instant::now(),
+    );
+    assert_snapshot!(render(&app, 100, 42, false));
 }
 
 #[test]

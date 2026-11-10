@@ -25,6 +25,7 @@ expression: "render(&app, 100, 34, false)"
 │ │   DNS                   192.168.1.53                                                         │ │
 │ │   Search domains                                                                             │ │
 │ │   Routes                                                                                     │ │
+│ │   Route table                                                                                │ │
 │ │   Ignore automatic DNS  off                                                                  │ │
 │ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
 │ │   Method                disabled                                                             │ │
@@ -32,7 +33,6 @@ expression: "render(&app, 100, 34, false)"
 │ │   Gateway                                                                                    │ │
 │ │   DNS                                                                                        │ │
 │ │   Search domains                                                                             │ │
-│ │   Routes                                                                                     │ │
-╰─│   Ignore automatic DNS  off                                                                  │─╯
+╰─│   Routes                                                                                     │─╯
  E╰──────────────────────────────────────────────────────────────────────────────────────────────╯
  Ctrl-s save   Esc close   D delete   ⏎ edit   j next field   k previous field   Space toggle

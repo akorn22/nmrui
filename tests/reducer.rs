@@ -2,15 +2,20 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use nmru::{
     action::{
-        Action, BackendEvent, Command, ControlFlow, Operation, SecretAnswer, SecretRequestId,
+        Action, BackendEvent, Command, ControlFlow, Operation, Secret, SecretAnswer,
+        SecretRequestId,
     },
     app::App,
     nm::{AppError, Target},
     state::connect::{AttemptId, ConnectFlow, Remember},
+    state::form::{FieldKey, PeerField},
     state::mode::Mode,
     state::scan::{SCAN_COOLDOWN, ScanState},
 };
@@ -1237,4 +1242,168 @@ fn startup_warnings_within_the_limit_all_show() {
     app.show_startup_warnings(&warnings, now());
     let texts: Vec<&str> = app.toasts().iter().map(|toast| toast.text()).collect();
     assert_eq!(texts, ["first", "second"]);
+}
+
+/// Walk the `n` chooser's import item and submit `path`.
+fn open_import_path(app: &mut App, path: &str) -> Vec<Command> {
+    app.dispatch(Action::NewProfile, now());
+    app.dispatch(Action::ImportFile, now());
+    assert!(matches!(app.mode(), Mode::ImportPath(_)));
+    for character in path.chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    app.dispatch(Action::Enter, now()).commands
+}
+
+#[test]
+fn importing_a_wireguard_file_opens_the_prefilled_form() {
+    let mut app = app();
+    let commands = open_import_path(&mut app, "/tmp/wg0.conf");
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::LoadImport { path }] if path == &PathBuf::from("/tmp/wg0.conf")
+    ));
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "wg0.conf".into(),
+            result: Ok(Secret::new(
+                include_str!("fixtures/wgquick/wg0.conf").into(),
+            )),
+        },
+        now(),
+    );
+
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the prefilled new WireGuard form");
+    };
+    let form = editor.form();
+    assert_eq!(form.field(FieldKey::ConnectionId).unwrap().value(), "wg0");
+    assert_eq!(form.field(FieldKey::InterfaceName).unwrap().value(), "wg0");
+    assert_eq!(form.field(FieldKey::Autoconnect).unwrap().value(), "off");
+    assert_eq!(
+        form.field(FieldKey::WireguardListenPort).unwrap().value(),
+        "51820"
+    );
+    assert_eq!(form.field(FieldKey::WireguardFwmark).unwrap().value(), "16");
+    assert_eq!(form.field(FieldKey::WireguardMtu).unwrap().value(), "1380");
+    assert_eq!(
+        form.field(FieldKey::WireguardPeerRoutes).unwrap().value(),
+        "on"
+    );
+    // The secret is masked; only its length reveals the key.
+    let private = form.field(FieldKey::WireguardPrivateKey).unwrap().value();
+    assert_eq!(private.chars().count(), 44);
+    assert!(!private.contains('A'), "the private key must stay hidden");
+    // Alice's private key derives Alice's public key, which is also the peer's.
+    assert_eq!(
+        form.field(FieldKey::WireguardPublicKey).unwrap().value(),
+        "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
+    );
+    assert_eq!(
+        form.field(FieldKey::Ipv4Addresses).unwrap().value(),
+        "10.99.0.2/24"
+    );
+    assert_eq!(form.field(FieldKey::Ipv4Dns).unwrap().value(), "10.99.0.1");
+    assert_eq!(
+        form.field(FieldKey::Ipv4Search).unwrap().value(),
+        "example.org"
+    );
+    assert_eq!(form.field(FieldKey::Ipv4RouteTable).unwrap().value(), "");
+    assert_eq!(
+        form.field(FieldKey::Ipv6Addresses).unwrap().value(),
+        "fd99::2/64"
+    );
+    assert_eq!(form.field(FieldKey::Ipv6Dns).unwrap().value(), "fd99::1");
+    assert_eq!(
+        form.field(FieldKey::Peer(0, PeerField::PublicKey))
+            .unwrap()
+            .value(),
+        "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
+    );
+}
+
+#[test]
+fn importing_wg2_prefills_the_masked_peer_psk_and_route_tables() {
+    let mut app = app();
+    open_import_path(&mut app, "/tmp/wg2.conf");
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "wg2.conf".into(),
+            result: Ok(Secret::new(
+                include_str!("fixtures/wgquick/wg2.conf").into(),
+            )),
+        },
+        now(),
+    );
+
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the prefilled new WireGuard form");
+    };
+    let form = editor.form();
+    assert_eq!(
+        form.field(FieldKey::Ipv4RouteTable).unwrap().value(),
+        "1234"
+    );
+    assert_eq!(
+        form.field(FieldKey::Ipv6RouteTable).unwrap().value(),
+        "1234"
+    );
+    let psk = form
+        .field(FieldKey::Peer(0, PeerField::PresharedKey))
+        .unwrap()
+        .value();
+    assert_eq!(psk.chars().count(), 44);
+    assert!(!psk.contains('q'), "the peer PSK must stay hidden");
+}
+
+#[test]
+fn a_failed_import_shows_the_error_and_stays_in_browse_mode() {
+    let mut app = app();
+    open_import_path(&mut app, "/tmp/bad.conf");
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "bad.conf".into(),
+            result: Err(AppError::Message("unrecognized line at 2".into())),
+        },
+        now(),
+    );
+
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("Import failed: unrecognized line at 2")
+    );
+}
+
+#[test]
+fn an_unsupported_extension_is_rejected_before_parsing() {
+    let mut app = app();
+    open_import_path(&mut app, "/tmp/wg0.txt");
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "wg0.txt".into(),
+            result: Ok(Secret::new(
+                include_str!("fixtures/wgquick/wg0.conf").into(),
+            )),
+        },
+        now(),
+    );
+
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("Import failed: unsupported file type (expected .conf)")
+    );
+}
+
+#[test]
+fn import_path_escape_returns_to_browse() {
+    let mut app = app();
+    app.dispatch(Action::NewProfile, now());
+    app.dispatch(Action::ImportFile, now());
+    app.dispatch(Action::Char('x'), now());
+    app.dispatch(Action::Escape, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
 }

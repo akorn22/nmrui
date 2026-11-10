@@ -215,6 +215,7 @@ fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
             form
         }
         Mode::Chooser(_) => vec![hint(enter, "choose", 1), hint("Esc", "cancel", 0)],
+        Mode::ImportPath(_) => vec![hint(enter, "load", 1), hint("Esc", "cancel", 0)],
         Mode::Details(_) | Mode::Help(_) => {
             ordered_hints(keymap.bindings(Context::Overlay), OVERLAY_HINT_ORDER, ascii)
         }

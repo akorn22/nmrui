@@ -1,5 +1,7 @@
 //! Actions, commands, and backend events crossing the UI/worker boundary.
 
+use std::path::PathBuf;
+
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -25,6 +27,8 @@ pub enum Action {
     NewProfile,
     /// Pick a new-profile kind from the chooser.
     SelectNewProfile(NewProfileKind),
+    /// Open the path prompt for importing a wg-quick file.
+    ImportFile,
     /// Delete the profile being edited.
     DeleteProfile,
     CycleSecurity(i32),
@@ -191,6 +195,10 @@ pub enum Command {
     LoadProfile {
         uuid: Uuid,
     },
+    /// Read a wg-quick file so the UI can parse it.
+    LoadImport {
+        path: PathBuf,
+    },
     /// Replace a saved profile with the map produced by the editor.
     UpdateProfile {
         uuid: Uuid,
@@ -253,6 +261,11 @@ pub enum BackendEvent {
     ProfileLoaded {
         uuid: Uuid,
         result: Result<crate::nm::RawSettings, AppError>,
+    },
+    /// A wg-quick file was read; its contents are wiped when dropped.
+    ImportLoaded {
+        file_name: String,
+        result: Result<Secret, AppError>,
     },
     /// NetworkManager is asking for the Wi-Fi password of one of nmru's own
     /// connection attempts.

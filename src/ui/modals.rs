@@ -67,6 +67,7 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
         }
         Mode::ConfirmForget(confirm) => draw_confirm(frame, ui, area, confirm.name()),
         Mode::Chooser(chooser) => draw_chooser(frame, ui, area, chooser),
+        Mode::ImportPath(path) => draw_import_path(frame, ui, area, path.query(), path.cursor()),
         Mode::Editor(editor) => draw_editor(frame, ui, area, editor),
         Mode::ProfileEditor(editor) => crate::ui::form::draw(frame, ui, area, editor),
         Mode::NewProfileEditor(editor) => crate::ui::form::draw(frame, ui, area, editor),
@@ -454,6 +455,56 @@ fn draw_confirm(frame: &mut Frame, ui: &Ui, area: Rect, name: &str) {
     );
 }
 
+/// Ask for the path of a wg-quick file to import.
+fn draw_import_path(frame: &mut Frame, ui: &Ui, area: Rect, value: &str, cursor: usize) {
+    let theme = &ui.theme;
+    let title = " Import file ".to_owned();
+    let label = Line::from(vec![
+        Span::styled(
+            format!(" {} ", theme.icons.dot),
+            Style::default().fg(theme.cyan()),
+        ),
+        Span::styled("Path", Style::default().fg(theme.fg())),
+    ]);
+    let placeholder = input_line("", 0, 0, true, "path to .conf file", theme);
+    let footer = "Enter load    Esc cancel";
+    let content_width = text_width(&title)
+        .max(line_width(&label))
+        .max(line_width(&placeholder))
+        .max(text_width(footer));
+    let rect = modal_rect(area, content_width, content_height(2, true));
+    let block = modal_block(title, theme.cyan(), theme);
+    let inner = block.inner(rect);
+    draw_shadow_and_clear(frame, rect, theme);
+    frame.render_widget(block, rect);
+    if inner.height < 4 {
+        return;
+    }
+
+    let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+    frame.render_widget(Paragraph::new(label), rows[0]);
+    frame.render_widget(
+        Paragraph::new(input_line(
+            value,
+            cursor,
+            rows[1].width as usize,
+            true,
+            "path to .conf file",
+            theme,
+        ))
+        .style(Style::default().bg(theme.surface())),
+        rows[1],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            footer,
+            Style::default().fg(theme.muted()),
+        )))
+        .alignment(Alignment::Center),
+        rows[3],
+    );
+}
+
 fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
     let theme = &ui.theme;
     let title = " New profile ".to_owned();
@@ -469,6 +520,10 @@ fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
             .map_or_else(String::new, |chord| chord.label(theme.ascii));
         (kind, key)
     });
+    let import_key = bindings
+        .first_chord("import")
+        .map_or_else(String::new, |chord| chord.label(theme.ascii));
+    let import_row = format!(" {import_key}  Import file…");
     let footer = key_footer(
         ui,
         Context::Chooser,
@@ -477,11 +532,15 @@ fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
     let content_width = options
         .iter()
         .map(|(kind, key)| text_width(&format!(" {key}  {}", kind.label())))
-        .chain([text_width(&title), text_width(&footer)])
+        .chain([
+            text_width(&import_row),
+            text_width(&title),
+            text_width(&footer),
+        ])
         .max()
         .unwrap_or(0);
 
-    let body = NewProfileKind::ALL.len() as u16;
+    let body = NewProfileKind::ALL.len() as u16 + 1;
     let rect = modal_rect(area, content_width, content_height(body, true));
     let block = modal_block(title, theme.cyan(), theme);
     let inner = block.inner(rect);
@@ -507,12 +566,23 @@ fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
         frame.render_widget(Paragraph::new(line).style(row_style), rows[index]);
     }
     frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("{import_key}  "),
+                Style::default().fg(theme.yellow()),
+            ),
+            Span::styled("Import file…", Style::default().fg(theme.fg())),
+        ])),
+        rows[NewProfileKind::ALL.len()],
+    );
+    frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             footer,
             Style::default().fg(theme.muted()),
         )))
         .alignment(Alignment::Center),
-        rows[NewProfileKind::ALL.len() + 1],
+        rows[body as usize + 1],
     );
 }
 

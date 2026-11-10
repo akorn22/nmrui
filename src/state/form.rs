@@ -21,6 +21,7 @@ use crate::nm::profile::{
     ProfileSettings, PskChange, PskFlags, PskStorage, RawSettings, SecurityEdit, SecurityMode,
     ValidProfile, WireguardKey, WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
 };
+use crate::nm::wgquick::WgImport;
 use crate::state::connect::SecretInput;
 use crate::state::mode::{Browse, Mode};
 
@@ -118,6 +119,7 @@ pub enum FieldKey {
     WireguardListenPort,
     WireguardMtu,
     WireguardFwmark,
+    WireguardPeerRoutes,
     /// A field of the peer at this index.
     Peer(usize, PeerField),
     Ipv4Method,
@@ -126,6 +128,7 @@ pub enum FieldKey {
     Ipv4Dns,
     Ipv4Search,
     Ipv4Routes,
+    Ipv4RouteTable,
     Ipv4IgnoreAutoDns,
     Ipv6Method,
     Ipv6Addresses,
@@ -133,6 +136,7 @@ pub enum FieldKey {
     Ipv6Dns,
     Ipv6Search,
     Ipv6Routes,
+    Ipv6RouteTable,
     Ipv6IgnoreAutoDns,
 }
 
@@ -161,6 +165,7 @@ impl FieldKey {
             Self::WireguardListenPort => "wireguard.listen-port".to_owned(),
             Self::WireguardMtu => "wireguard.mtu".to_owned(),
             Self::WireguardFwmark => "wireguard.fwmark".to_owned(),
+            Self::WireguardPeerRoutes => "wireguard.peer-routes".to_owned(),
             Self::Peer(index, field) => {
                 format!("wireguard.peers.{index}.{}", field.settings_key())
             }
@@ -170,6 +175,7 @@ impl FieldKey {
             Self::Ipv4Dns => "ipv4.dns".to_owned(),
             Self::Ipv4Search => "ipv4.dns-search".to_owned(),
             Self::Ipv4Routes => "ipv4.routes".to_owned(),
+            Self::Ipv4RouteTable => "ipv4.route-table".to_owned(),
             Self::Ipv4IgnoreAutoDns => "ipv4.ignore-auto-dns".to_owned(),
             Self::Ipv6Method => "ipv6.method".to_owned(),
             Self::Ipv6Addresses => "ipv6.addresses".to_owned(),
@@ -177,6 +183,7 @@ impl FieldKey {
             Self::Ipv6Dns => "ipv6.dns".to_owned(),
             Self::Ipv6Search => "ipv6.dns-search".to_owned(),
             Self::Ipv6Routes => "ipv6.routes".to_owned(),
+            Self::Ipv6RouteTable => "ipv6.route-table".to_owned(),
             Self::Ipv6IgnoreAutoDns => "ipv6.ignore-auto-dns".to_owned(),
         }
     }
@@ -211,12 +218,14 @@ impl FieldKey {
             "wireguard.listen-port" => Self::WireguardListenPort,
             "wireguard.mtu" => Self::WireguardMtu,
             "wireguard.fwmark" => Self::WireguardFwmark,
+            "wireguard.peer-routes" => Self::WireguardPeerRoutes,
             "ipv4.method" => Self::Ipv4Method,
             "ipv4.addresses" => Self::Ipv4Addresses,
             "ipv4.gateway" => Self::Ipv4Gateway,
             "ipv4.dns" => Self::Ipv4Dns,
             "ipv4.dns-search" => Self::Ipv4Search,
             "ipv4.routes" => Self::Ipv4Routes,
+            "ipv4.route-table" => Self::Ipv4RouteTable,
             "ipv4.ignore-auto-dns" => Self::Ipv4IgnoreAutoDns,
             "ipv6.method" => Self::Ipv6Method,
             "ipv6.addresses" => Self::Ipv6Addresses,
@@ -224,6 +233,7 @@ impl FieldKey {
             "ipv6.dns" => Self::Ipv6Dns,
             "ipv6.dns-search" => Self::Ipv6Search,
             "ipv6.routes" => Self::Ipv6Routes,
+            "ipv6.route-table" => Self::Ipv6RouteTable,
             "ipv6.ignore-auto-dns" => Self::Ipv6IgnoreAutoDns,
             _ => return None,
         })
@@ -787,6 +797,12 @@ impl Form<Navigate> {
                     .map(|value| value.to_string())
                     .unwrap_or_default(),
             ));
+            fields.push(Field::toggle(
+                FieldKey::WireguardPeerRoutes,
+                "Peer routes",
+                Section::Wireguard,
+                wireguard.peer_routes.unwrap_or(true),
+            ));
             for (index, peer) in wireguard.peers.iter().enumerate() {
                 fields.extend(peer_fields(index, peer));
             }
@@ -803,6 +819,7 @@ impl Form<Navigate> {
                     dns: FieldKey::Ipv4Dns,
                     search: FieldKey::Ipv4Search,
                     routes: FieldKey::Ipv4Routes,
+                    route_table: FieldKey::Ipv4RouteTable,
                     ignore_auto_dns: FieldKey::Ipv4IgnoreAutoDns,
                 },
                 &settings.ipv4,
@@ -819,6 +836,7 @@ impl Form<Navigate> {
                     dns: FieldKey::Ipv6Dns,
                     search: FieldKey::Ipv6Search,
                     routes: FieldKey::Ipv6Routes,
+                    route_table: FieldKey::Ipv6RouteTable,
                     ignore_auto_dns: FieldKey::Ipv6IgnoreAutoDns,
                 },
                 &settings.ipv6,
@@ -1256,6 +1274,9 @@ impl Form<Navigate> {
                     &mut errors,
                 );
             }
+            if let Some(value) = self.toggle_value(FieldKey::WireguardPeerRoutes) {
+                wireguard.peer_routes = preserved_bool(before_wireguard.peer_routes, value, true);
+            }
 
             let mut peers = Vec::new();
             for index in 0..self.peer_count() {
@@ -1344,6 +1365,7 @@ impl Form<Navigate> {
                 dns: FieldKey::Ipv4Dns,
                 search: FieldKey::Ipv4Search,
                 routes: FieldKey::Ipv4Routes,
+                route_table: FieldKey::Ipv4RouteTable,
                 ignore_auto_dns: FieldKey::Ipv4IgnoreAutoDns,
             },
             &mut errors,
@@ -1359,6 +1381,7 @@ impl Form<Navigate> {
                 dns: FieldKey::Ipv6Dns,
                 search: FieldKey::Ipv6Search,
                 routes: FieldKey::Ipv6Routes,
+                route_table: FieldKey::Ipv6RouteTable,
                 ignore_auto_dns: FieldKey::Ipv6IgnoreAutoDns,
             },
             &mut errors,
@@ -1401,6 +1424,14 @@ impl Form<Navigate> {
                 Ok(routes) => after.routes = routes,
                 Err(message) => errors.push(FormError::new(keys.routes, message)),
             }
+        }
+        if let Some(text) = self.text(keys.route_table) {
+            after.route_table = parse_optional_u32(
+                text,
+                keys.route_table,
+                "route table must be a whole number",
+                errors,
+            );
         }
         if let Some(value) = self.toggle_value(keys.ignore_auto_dns) {
             after.ignore_auto_dns = preserved_bool(before.ignore_auto_dns, value, false);
@@ -1962,6 +1993,50 @@ impl ProfileEditor<New> {
         self.state.kind
     }
 
+    /// Start the create form for an imported wg-quick file.
+    ///
+    /// The import's settings are the form's initial values and the normal
+    /// WireGuard template is the map they are diffed against, so saving goes
+    /// through exactly the same create path as a hand-filled form. The private
+    /// key and peer preshared keys are copied into their masked fields.
+    #[must_use]
+    pub fn from_wg_import(import: WgImport, return_to: Browse) -> Self {
+        let uuid = Uuid::new_v4();
+        let template = profile::new_profile_template(NewProfileKind::Wireguard, uuid);
+        let before = profile::parse(&template).settings;
+        let mut form = Form::from_profile(&import.settings, &template);
+        if let Some(field) = form
+            .fields
+            .iter_mut()
+            .find(|field| field.key == FieldKey::WireguardPrivateKey)
+        {
+            field.set_secret(Some(import.private_key.to_secret()));
+        }
+        for (index, psk) in import.peer_preshared_keys.iter().enumerate() {
+            if let Some(psk) = psk
+                && let Some(field) = form
+                    .fields
+                    .iter_mut()
+                    .find(|field| field.key == FieldKey::Peer(index, PeerField::PresharedKey))
+            {
+                field.set_secret(Some(psk.clone()));
+            }
+        }
+        form.refresh_public_key();
+        Self {
+            state: New {
+                kind: NewProfileKind::Wireguard,
+                template,
+                uuid,
+            },
+            before,
+            form: FormState::Navigate(form),
+            return_to,
+            close_armed: false,
+            remove_armed: None,
+        }
+    }
+
     /// Build, validate and turn the form into the map to create.
     ///
     /// An empty name falls back to the Wi-Fi SSID (or the interface name for a
@@ -2396,6 +2471,7 @@ struct IpKeys {
     dns: FieldKey,
     search: FieldKey,
     routes: FieldKey,
+    route_table: FieldKey,
     ignore_auto_dns: FieldKey,
 }
 
@@ -2504,6 +2580,15 @@ fn push_ip_fields<A: Copy + Display>(
         "Routes",
         keys.section,
         format_routes(&settings.routes),
+    ));
+    fields.push(Field::text(
+        keys.route_table,
+        "Route table",
+        keys.section,
+        settings
+            .route_table
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
     ));
     fields.push(Field::toggle(
         keys.ignore_auto_dns,

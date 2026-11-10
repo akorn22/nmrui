@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use nmrs::raw::zvariant::{OwnedValue, Str};
 use nmru::{
-    action::{Action, BackendEvent, Command, WalletChange},
+    action::{Action, BackendEvent, Command, Secret, WalletChange},
     app::App,
     nm::{
         NewProfileKind, RawSettings, Target,
@@ -950,6 +950,102 @@ fn creating_a_wireguard_profile_emits_add_profile() {
         24
     );
     assert_eq!(map_text(map, "ipv6", "method"), "disabled");
+}
+
+#[test]
+fn an_imported_wg0_builds_the_create_map_with_literal_values() {
+    let mut app = common::app();
+    app.dispatch(Action::NewProfile, now());
+    app.dispatch(Action::ImportFile, now());
+    for character in "/tmp/wg0.conf".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    app.dispatch(Action::Enter, now());
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "wg0.conf".into(),
+            result: Ok(Secret::new(
+                include_str!("fixtures/wgquick/wg0.conf").into(),
+            )),
+        },
+        now(),
+    );
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+        panic!("expected AddProfile");
+    };
+    assert!(matches!(wallet, WalletChange::None));
+
+    assert_eq!(map_text(map, "connection", "id"), "wg0");
+    assert_eq!(map_text(map, "connection", "type"), "wireguard");
+    assert_eq!(map_text(map, "connection", "interface-name"), "wg0");
+    assert!(!bool::try_from(map["connection"]["autoconnect"].try_clone().unwrap()).unwrap());
+
+    // The private key is written verbatim; the peer has no PSK in this file.
+    assert_eq!(
+        map_text(map, "wireguard", "private-key"),
+        "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo="
+    );
+    assert_eq!(map_u32(map, "wireguard", "private-key-flags"), 0);
+    assert_eq!(map_u32(map, "wireguard", "listen-port"), 51820);
+    assert_eq!(map_u32(map, "wireguard", "fwmark"), 16);
+    assert_eq!(map_u32(map, "wireguard", "mtu"), 1380);
+    assert!(!map["wireguard"].contains_key("peer-routes"));
+
+    let rows = Vec::<HashMap<String, OwnedValue>>::try_from(
+        map["wireguard"]["peers"].try_clone().expect("clone peers"),
+    )
+    .expect("peer rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        String::try_from(rows[0]["public-key"].try_clone().unwrap()).unwrap(),
+        "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
+    );
+    assert_eq!(
+        String::try_from(rows[0]["endpoint"].try_clone().unwrap()).unwrap(),
+        "192.0.2.10:51820"
+    );
+    assert_eq!(
+        Vec::<String>::try_from(rows[0]["allowed-ips"].try_clone().unwrap()).unwrap(),
+        vec!["10.99.0.0/24".to_owned(), "fd99::/64".to_owned()]
+    );
+    assert_eq!(
+        u32::try_from(rows[0]["persistent-keepalive"].try_clone().unwrap()).unwrap(),
+        25
+    );
+    assert!(!rows[0].contains_key("preshared-key"));
+
+    assert_eq!(map_text(map, "ipv4", "method"), "manual");
+    assert!(!map["ipv4"].contains_key("route-table"));
+    assert_eq!(
+        Vec::<String>::try_from(map["ipv4"]["dns-data"].try_clone().unwrap()).unwrap(),
+        vec!["10.99.0.1".to_owned()]
+    );
+    assert_eq!(
+        Vec::<String>::try_from(map["ipv4"]["dns-search"].try_clone().unwrap()).unwrap(),
+        vec!["example.org".to_owned()]
+    );
+    assert_eq!(map_text(map, "ipv6", "method"), "manual");
+    assert!(!map["ipv6"].contains_key("route-table"));
+    assert_eq!(
+        Vec::<String>::try_from(map["ipv6"]["dns-data"].try_clone().unwrap()).unwrap(),
+        vec!["fd99::1".to_owned()]
+    );
+
+    // The fixture already has a profile on wg0; the user is warned but the
+    // create still goes ahead.
+    assert!(
+        app.toasts()
+            .iter()
+            .any(|toast| toast.text().contains("uses interface wg0")),
+        "expected a duplicate-interface warning: {:?}",
+        app.toasts()
+            .iter()
+            .map(|toast| toast.text())
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

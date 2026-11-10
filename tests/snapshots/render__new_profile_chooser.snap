@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 181
 expression: "render(&app, WIDTH, HEIGHT, false)"
 ---
   󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
@@ -17,10 +16,10 @@ expression: "render(&app, WIDTH, HEIGHT, false)"
 │                     ││        │ w  Wi-Fi                         │                               │
 │                     ││        │ e  Ethernet                      │                               │
 │                     ││        │ g  WireGuard                     │                               │
+│                     ││        │ i  Import file…                  │                               │
 │                     ││        │                                  │                               │
 │                     ││        │      ⏎ choose    Esc cancel      │                               │
 │                     ││        ╰──────────────────────────────────╯                               │
-│                     ││                                                                           │
 │                     ││                                                                           │
 │                     ││                                                                           │
 │                     ││                                                                           │

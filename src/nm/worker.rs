@@ -3,7 +3,7 @@
 //! The worker owns the backend, serializes control operations, coalesces
 //! monitor nudges, and runs each activation in an abortable child task.
 
-use std::{sync::Arc, time::Duration};
+use std::{fs::File, io::Read, path::Path, sync::Arc, time::Duration};
 
 use futures::StreamExt;
 use tokio::{
@@ -11,12 +11,15 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, sleep_until},
 };
+use zeroize::Zeroize;
 
 use crate::action::{AgentReply, BackendEvent, Command, Operation, Secret, WalletChange};
 use crate::nm::secrets::SecretStore;
 use crate::nm::{AppError, NetworkBackend};
 
 const NUDGE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// The largest wg-quick file nmru is willing to read, in bytes.
+const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 
 /// Run the worker until the command channel closes.
 pub async fn run<B: NetworkBackend>(
@@ -196,6 +199,14 @@ async fn handle_command<B: NetworkBackend>(
             let result = backend.profile_settings(uuid).await;
             send(event_tx, BackendEvent::ProfileLoaded { uuid, result }).await;
         }
+        Command::LoadImport { path } => {
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let result = read_import_file(&path);
+            send(event_tx, BackendEvent::ImportLoaded { file_name, result }).await;
+        }
         Command::UpdateProfile { uuid, map, wallet } => {
             let name = crate::nm::profile::parse(&map).settings.connection.id;
             let result = backend.update_profile(uuid, map).await;
@@ -312,6 +323,36 @@ async fn handle_command<B: NetworkBackend>(
             forward(agent_tx, request, AgentReply::Discard(request)).await;
         }
     }
+}
+
+/// Read a candidate import file into a zeroizing string.
+///
+/// The read is capped at 1 MiB + 1 so an oversized file is rejected without
+/// pulling it into memory. Any buffer that will not become the returned
+/// secret is wiped first, because a wg-quick file contains private keys.
+fn read_import_file(path: &Path) -> Result<Secret, AppError> {
+    let file = File::open(path)
+        .map_err(|error| AppError::Message(format!("cannot read {}: {error}", path.display())))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            bytes.zeroize();
+            AppError::Message(format!("cannot read {}: {error}", path.display()))
+        })?;
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
+        bytes.zeroize();
+        return Err(AppError::Message(format!(
+            "{} is larger than 1 MiB",
+            path.display()
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| {
+        let mut bytes = error.into_bytes();
+        bytes.zeroize();
+        AppError::Message(format!("{} is not valid UTF-8", path.display()))
+    })?;
+    Ok(Secret::new(text))
 }
 
 /// Hand a reply to the secret agent glue; without a running agent it is dropped.

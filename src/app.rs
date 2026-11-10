@@ -1,7 +1,10 @@
 //! The application reducer: owns UI state and turns actions/events into
 //! commands for the NetworkManager worker.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use crate::action::{
     Action, BackendEvent, Command, ControlFlow, Operation, SecretAnswer, SecretRequestId,
@@ -9,13 +12,14 @@ use crate::action::{
 use crate::config::Config;
 use crate::nm::{
     AppError, Device, DeviceKind, RawSettings, SavedKind, SavedProfile, Snapshot, Target,
-    VpnProfile, WifiNetwork, profile,
+    VpnProfile, WifiNetwork, profile, wgquick,
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, Remember, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
 use crate::state::form::{Existing, FieldKey, New, ProfileEditor};
 use crate::state::mode::{
-    Browse, Chooser, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
+    Browse, Chooser, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help,
+    ImportPath, Mode,
 };
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
@@ -52,6 +56,8 @@ pub struct App {
     pending_profile: Option<Uuid>,
     /// The "Loading …" toast for the profile being loaded, if it is still shown.
     pending_profile_toast: Option<ToastId>,
+    /// The browse state an imported file should return to once it is read.
+    pending_import: Option<Browse>,
 }
 
 impl App {
@@ -74,6 +80,7 @@ impl App {
             store_unavailable: false,
             pending_profile: None,
             pending_profile_toast: None,
+            pending_import: None,
         }
     }
 
@@ -187,6 +194,9 @@ impl App {
             }
             BackendEvent::ProfileLoaded { uuid, result } => {
                 self.apply_profile_loaded(uuid, result, now)
+            }
+            BackendEvent::ImportLoaded { file_name, result } => {
+                self.apply_import_loaded(file_name, result, now)
             }
             BackendEvent::SecretRequested {
                 request,
@@ -309,6 +319,51 @@ impl App {
             }
             other => other,
         };
+        Vec::new()
+    }
+
+    /// A wg-quick file arrived: parse it and open the prefilled WireGuard form.
+    ///
+    /// The file contents are a zeroizing `Secret` and are dropped (and wiped)
+    /// as soon as the parser has seen them.
+    fn apply_import_loaded(
+        &mut self,
+        file_name: String,
+        result: Result<crate::action::Secret, AppError>,
+        now: Instant,
+    ) -> Vec<Command> {
+        let Some(browse) = self.pending_import.take() else {
+            return Vec::new();
+        };
+        let contents = match result {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.toast(format!("Import failed: {error}"), ToastLevel::Error, now);
+                return Vec::new();
+            }
+        };
+
+        if !file_name.ends_with(".conf") {
+            self.toast(
+                "Import failed: unsupported file type (expected .conf)",
+                ToastLevel::Error,
+                now,
+            );
+            return Vec::new();
+        }
+
+        match wgquick::parse(&file_name, contents.expose()) {
+            Ok(import) => {
+                self.mode = Mode::NewProfileEditor(ProfileEditor::from_wg_import(import, browse));
+            }
+            Err(error) => {
+                self.toast(
+                    format!("Import failed: {}", error.message),
+                    ToastLevel::Error,
+                    now,
+                );
+            }
+        }
         Vec::new()
     }
 
@@ -669,6 +724,7 @@ impl App {
                 self.dispatch_confirm(confirm, action, now, &mut commands)
             }
             Mode::Chooser(chooser) => self.dispatch_chooser(chooser, action),
+            Mode::ImportPath(path) => self.dispatch_import_path(path, action, now, &mut commands),
             Mode::Editor(editor) => self.dispatch_editor(editor, action, now, &mut commands),
             Mode::ProfileEditor(editor) => {
                 self.dispatch_profile_editor(editor, action, now, &mut commands)
@@ -1169,10 +1225,64 @@ impl App {
                 return chooser.select(kind);
             }
             Action::SelectNewProfile(kind) => return chooser.select(kind),
+            Action::ImportFile => return chooser.import(),
             Action::Escape => return chooser.cancel(),
             _ => {}
         }
         Mode::Chooser(chooser)
+    }
+
+    fn dispatch_import_path(
+        &mut self,
+        mut path: ImportPath,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        match action {
+            Action::Enter => {
+                let typed = path.query().to_owned();
+                if typed.trim().is_empty() {
+                    self.toast("Enter a file path", ToastLevel::Warning, now);
+                    return Mode::ImportPath(path);
+                }
+                self.pending_import = Some(path.return_to().clone());
+                commands.push(Command::LoadImport {
+                    path: expand_home(&typed),
+                });
+                path.cancel()
+            }
+            Action::Escape => path.cancel(),
+            Action::Char(character) => {
+                path.input_mut().handle(InputRequest::InsertChar(character));
+                Mode::ImportPath(path)
+            }
+            Action::Backspace => {
+                path.input_mut().handle(InputRequest::DeletePrevChar);
+                Mode::ImportPath(path)
+            }
+            Action::Delete => {
+                path.input_mut().handle(InputRequest::DeleteNextChar);
+                Mode::ImportPath(path)
+            }
+            Action::Left => {
+                path.input_mut().handle(InputRequest::GoToPrevChar);
+                Mode::ImportPath(path)
+            }
+            Action::Right => {
+                path.input_mut().handle(InputRequest::GoToNextChar);
+                Mode::ImportPath(path)
+            }
+            Action::Home => {
+                path.input_mut().handle(InputRequest::GoToStart);
+                Mode::ImportPath(path)
+            }
+            Action::End => {
+                path.input_mut().handle(InputRequest::GoToEnd);
+                Mode::ImportPath(path)
+            }
+            _ => Mode::ImportPath(path),
+        }
     }
 
     fn dispatch_profile_editor(
@@ -1318,6 +1428,13 @@ impl App {
                             now,
                         );
                     }
+                    if let Some((id, interface)) = self.duplicate_wireguard_interface(&save.map) {
+                        self.toast(
+                            format!("another saved profile, {id}, uses interface {interface}"),
+                            ToastLevel::Warning,
+                            now,
+                        );
+                    }
                     let name = save.name.clone();
                     commands.push(Command::AddProfile {
                         map: save.map,
@@ -1344,6 +1461,18 @@ impl App {
                 }
                 _ => None,
             })
+    }
+
+    /// A saved WireGuard profile that already uses the new profile's interface.
+    fn duplicate_wireguard_interface(&self, map: &RawSettings) -> Option<(String, String)> {
+        let settings = profile::parse(map).settings;
+        settings.wireguard.as_ref()?;
+        let interface = settings.connection.interface_name.as_deref()?;
+        self.data
+            .saved
+            .iter()
+            .find(|profile| profile.interface.as_deref() == Some(interface))
+            .map(|profile| (profile.id.clone(), interface.to_owned()))
     }
 
     /// Match the typed SSID to a saved Wi-Fi profile so the backend updates
@@ -1779,6 +1908,19 @@ fn apply_form_action<S>(editor: &mut ProfileEditor<S>, action: &Action) -> bool 
         _ => return false,
     }
     true
+}
+
+/// Expand a leading `~/` (or a lone `~`) to the user's home directory.
+fn expand_home(path: &str) -> PathBuf {
+    if let Some(base) = directories::BaseDirs::new() {
+        if let Some(rest) = path.strip_prefix("~/") {
+            return base.home_dir().join(rest);
+        }
+        if path == "~" {
+            return base.home_dir().to_path_buf();
+        }
+    }
+    PathBuf::from(path)
 }
 
 /// Whether a NetworkManager secret request belongs to an activation target.
