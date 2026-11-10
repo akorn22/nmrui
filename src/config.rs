@@ -52,11 +52,22 @@ impl Default for BehaviorConfig {
     }
 }
 
+/// `[theme]` table from `config.toml`.
+///
+/// `colors` stays raw so one malformed entry does not invalidate the whole
+/// file; [`crate::theme::resolve_palette`] validates the entries at startup.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ThemeConfig {
+    pub colors: toml::Table,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub ui: UiConfig,
     pub behavior: BehaviorConfig,
+    pub theme: ThemeConfig,
 }
 
 impl Config {
@@ -116,6 +127,12 @@ impl Config {
     pub fn ascii_icons(&self) -> bool {
         self.ui.icons == IconMode::Ascii
     }
+
+    /// Theme name from the CLI flag, then `ui.theme`, then the default.
+    #[must_use]
+    pub fn theme_name(&self, cli: Option<&str>) -> String {
+        cli.map_or_else(|| self.ui.theme.clone(), str::to_owned)
+    }
 }
 
 /// `~/.config/nmru/config.toml`
@@ -131,4 +148,64 @@ pub fn log_path() -> Option<PathBuf> {
         dirs.state_dir()
             .map(|dir| dir.join("nmru").join("nmru.log"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn theme_name_prefers_cli_then_config_then_default() {
+        assert_eq!(Config::default().theme_name(None), "tokyonight");
+
+        let mut config = Config::default();
+        config.ui.theme = "gruvbox-dark".into();
+        assert_eq!(config.theme_name(None), "gruvbox-dark");
+        assert_eq!(
+            config.theme_name(Some("catppuccin-mocha")),
+            "catppuccin-mocha"
+        );
+    }
+
+    #[test]
+    fn lenient_parsing_keeps_settings_beside_a_bad_color() {
+        let text = r##"
+[behavior]
+scan_interval_secs = 42
+
+[theme.colors]
+blue = "not-a-color"
+muted = 244
+"##;
+        let config: Config = toml::from_str(text).expect("lenient parse");
+        assert_eq!(config.behavior.scan_interval_secs, 42);
+        assert_eq!(
+            config.theme.colors.get("blue"),
+            Some(&toml::Value::String("not-a-color".into()))
+        );
+        assert_eq!(
+            config.theme.colors.get("muted"),
+            Some(&toml::Value::Integer(244))
+        );
+    }
+
+    #[test]
+    fn load_keeps_settings_beside_a_malformed_color() {
+        let path = std::env::temp_dir().join(format!("nmru-config-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[behavior]\nscan_interval_secs = 42\n\n[theme.colors]\nblue = 300\n",
+        )
+        .expect("write test config");
+        let (config, warnings) = Config::load(Some(&path));
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(config.behavior.scan_interval_secs, 42);
+        assert_eq!(
+            config.theme.colors.get("blue"),
+            Some(&toml::Value::Integer(300))
+        );
+        // Color validation is deferred to `theme::resolve_palette`.
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
 }

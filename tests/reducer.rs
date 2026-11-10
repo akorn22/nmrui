@@ -1026,3 +1026,24 @@ fn details_action_opens_the_modal_without_a_visible_panel() {
     app.dispatch(Action::Details, now());
     assert!(matches!(app.mode(), Mode::Details(_)));
 }
+
+#[test]
+fn startup_warnings_become_toasts_and_overflow_points_at_the_log() {
+    let mut app = app();
+    let warnings: Vec<String> = (0..6).map(|index| format!("warning {index}")).collect();
+    app.show_startup_warnings(&warnings, now());
+    let texts: Vec<&str> = app.toasts().iter().map(|toast| toast.text()).collect();
+    assert_eq!(
+        texts,
+        ["warning 0", "warning 1", "warning 2", "… more in the log"]
+    );
+}
+
+#[test]
+fn startup_warnings_within_the_limit_all_show() {
+    let mut app = app();
+    let warnings = vec!["first".to_string(), "second".to_string()];
+    app.show_startup_warnings(&warnings, now());
+    let texts: Vec<&str> = app.toasts().iter().map(|toast| toast.text()).collect();
+    assert_eq!(texts, ["first", "second"]);
+}

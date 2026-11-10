@@ -16,7 +16,8 @@ use ratatui::{
 use crate::theme::Theme;
 
 const TOAST_TTL: Duration = Duration::from_secs(4);
-const MAX_TOASTS: usize = 4;
+/// Maximum number of toasts kept in the queue.
+pub const MAX_TOASTS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastLevel {

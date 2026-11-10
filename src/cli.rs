@@ -20,9 +20,13 @@ pub struct Cli {
     #[arg(long)]
     pub ascii: bool,
 
-    /// Theme name (currently: tokyonight)
+    /// Theme name (see --list-themes)
     #[arg(long, value_name = "NAME")]
     pub theme: Option<String>,
+
+    /// List built-in theme names and exit
+    #[arg(long)]
+    pub list_themes: bool,
 
     /// Increase log verbosity (repeat for trace)
     #[arg(short, long, action = ArgAction::Count)]

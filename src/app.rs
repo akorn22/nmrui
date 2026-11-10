@@ -19,7 +19,7 @@ use crate::state::mode::{
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
 use crate::ui::layout::{self, DetailsPlacement};
-use crate::ui::toasts::{ToastLevel, Toasts};
+use crate::ui::toasts::{MAX_TOASTS, ToastLevel, Toasts};
 use ratatui::layout::Rect;
 use tui_input::InputRequest;
 use uuid::Uuid;
@@ -505,6 +505,25 @@ impl App {
 
     fn toast(&mut self, text: impl Into<String>, level: ToastLevel, now: Instant) {
         self.toasts.push(text, level, now);
+    }
+
+    /// Show config and theme warnings as warning toasts after startup.
+    ///
+    /// The toast queue only holds [`MAX_TOASTS`] entries, so when there are
+    /// more warnings the first few are kept and the rest point at the log.
+    pub fn show_startup_warnings(&mut self, warnings: &[String], now: Instant) {
+        let overflow = warnings.len() > MAX_TOASTS;
+        let shown = if overflow {
+            MAX_TOASTS - 1
+        } else {
+            warnings.len()
+        };
+        for warning in &warnings[..shown] {
+            self.toast(warning.clone(), ToastLevel::Warning, now);
+        }
+        if overflow {
+            self.toast("… more in the log", ToastLevel::Warning, now);
+        }
     }
 
     fn next_attempt(&mut self) -> AttemptId {

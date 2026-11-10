@@ -19,7 +19,7 @@ use nmru::{
     config::Config,
     keymap,
     nm::{agent, nmrs_backend::NmrsBackend, worker},
-    theme::Theme,
+    theme::{self, Theme},
     ui::Ui,
 };
 use tokio::{
@@ -35,18 +35,24 @@ async fn main() -> color_eyre::Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
 
-    let (config, warnings) = Config::load(cli.config.as_deref());
-    let _log_guard = init_logging(cli.verbose);
-    for warning in warnings {
-        tracing::warn!("{warning}");
+    if cli.list_themes {
+        for name in theme::theme_names() {
+            println!("{name}");
+        }
+        return Ok(());
     }
 
+    let (config, mut warnings) = Config::load(cli.config.as_deref());
+    let _log_guard = init_logging(cli.verbose);
+
     let ascii = cli.ascii || config.ascii_icons();
-    let theme_name = cli.theme.as_deref().unwrap_or(&config.ui.theme);
-    if theme_name != "tokyonight" {
-        tracing::warn!(theme = theme_name, "unknown theme, using tokyonight");
+    let theme_name = config.theme_name(cli.theme.as_deref());
+    let (palette, theme_warnings) = theme::resolve_palette(&theme_name, &config.theme.colors);
+    warnings.extend(theme_warnings);
+    for warning in &warnings {
+        tracing::warn!("{warning}");
     }
-    let theme = Theme::detect(ascii);
+    let theme = Theme::detect_with(ascii, palette);
 
     let backend = Arc::new(
         NmrsBackend::new()
@@ -76,6 +82,7 @@ async fn main() -> color_eyre::Result<()> {
     }
 
     let mut app = App::new(&config);
+    app.show_startup_warnings(&warnings, Instant::now());
     let ui = Ui::new(theme);
 
     let mouse = config.ui.mouse;

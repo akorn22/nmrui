@@ -36,8 +36,9 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 - Wi-Fi radio toggle, autoconnect toggle, manual rescan with cooldown
 - Live updates from NetworkManager signals
 - Password, confirmation, details, and help overlays
-- TokyoNight palette, rounded floating modals with shadows, toasts, bufferline
-  tabs, lualine-style statusline, and which-key hints
+- Five built-in palettes (TokyoNight Night/Storm/Day, Catppuccin Mocha,
+  Gruvbox Dark), rounded floating modals with shadows, toasts, bufferline tabs,
+  lualine-style statusline, and which-key hints
 - Nerd Font icons by default with a readable `--ascii` fallback
 - 256-color fallback and `NO_COLOR` support
 - Terminal restoration on quit, panic, `SIGTERM`, `SIGINT`, and `SIGHUP`
@@ -63,16 +64,31 @@ cargo build --release
 ## Usage
 
 ```sh
-nmru [--config PATH] [--ascii] [--theme NAME] [-v...] [--version]
+nmru [--config PATH] [--ascii] [--theme NAME] [--list-themes] [-v...] [--version]
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--config PATH` | Use an explicit config file |
 | `--ascii` | Force ASCII icons and separators |
-| `--theme NAME` | Theme name (currently only `tokyonight`) |
+| `--theme NAME` | Built-in theme name (see below) |
+| `--list-themes` | Print the built-in theme names and exit |
 | `-v`, `-vv` | Debug / trace logging |
 | `--version` | Print the version |
+
+### Themes
+
+nmru ships these built-in themes (`--list-themes` prints the list):
+
+| Name | Description |
+|---|---|
+| `tokyonight` | TokyoNight Night (default); alias `tokyonight-night` |
+| `tokyonight-storm` | TokyoNight Storm |
+| `tokyonight-day` | TokyoNight Day (light) |
+| `catppuccin-mocha` | Catppuccin Mocha |
+| `gruvbox-dark` | Gruvbox Dark |
+
+Names are case-insensitive. `--theme` overrides `ui.theme`.
 
 ### Keybindings
 
@@ -115,13 +131,28 @@ Configuration lives at `~/.config/nmru/config.toml`. All keys are optional.
 ```toml
 [ui]
 icons = "nerd"        # nerd | ascii
-theme = "tokyonight"
+theme = "tokyonight"  # any built-in theme name (see --list-themes)
 mouse = true
 
 [behavior]
 scan_interval_secs = 15
 confirm_forget = true
+
+[theme.colors]        # optional per-color overrides for the selected theme
+blue = "#89b4fa"      # #rrggbb (case-insensitive)
+muted = 244           # or an xterm-256 index 0-255
 ```
+
+`[theme.colors]` overrides individual palette slots on top of the selected
+theme. The keys are `bg`, `surface`, `selection`, `fg`, `muted`, `blue`,
+`cyan`, `purple`, `green`, `yellow`, `red`, `border` (inactive borders) and
+`border_active` (which defaults to the theme's `blue`). Unknown keys and
+malformed values are ignored. When the terminal has no true color, each RGB
+value is mapped to the nearest xterm-256 color; an index override is used as
+it is. `NO_COLOR` still forces monochrome.
+
+Config and theme problems are written to the log and shown as startup warning
+toasts.
 
 Logs are written to `~/.local/state/nmru/nmru.log`. Passwords are never logged.
 

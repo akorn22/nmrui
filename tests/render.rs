@@ -8,7 +8,7 @@ use insta::assert_snapshot;
 use nmru::{
     action::{Action, BackendEvent, SecretRequestId},
     app::App,
-    theme::Theme,
+    theme::{self, Theme},
     ui::Ui,
 };
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
@@ -201,4 +201,34 @@ fn ethernet_tab() {
     let mut app = app();
     dispatch(&mut app, Action::SetTab(1));
     assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+/// Text snapshots cannot see colors, so true-color rendering is checked
+/// directly: every built-in theme must paint its own `bg` and `selection`.
+#[test]
+fn built_in_themes_color_background_and_selection() {
+    for name in theme::theme_names() {
+        let palette = theme::palette_for(name).expect("built-in theme");
+        let theme = Theme::with_palette(true, false, false, palette);
+        let bg = theme.bg();
+        let selection = theme.selection();
+        assert_ne!(bg, selection, "{name}: bg and selection are identical");
+
+        let backend = TestBackend::new(WIDTH, HEIGHT);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        let ui = Ui::new(theme);
+        terminal
+            .draw(|frame| ui.draw(frame, &app()))
+            .expect("draw frame");
+
+        let cells = terminal.backend().buffer().content();
+        assert!(
+            cells.iter().any(|cell| cell.bg == bg),
+            "{name}: no cell uses the theme background {bg:?}"
+        );
+        assert!(
+            cells.iter().any(|cell| cell.bg == selection),
+            "{name}: no selected row uses the theme selection {selection:?}"
+        );
+    }
 }
