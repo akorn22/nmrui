@@ -10,6 +10,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::keymap::{Bindings, Context};
 use crate::state::connect::ConnectFlow;
 use crate::state::mode::Mode;
 use crate::ui::Ui;
@@ -52,23 +53,23 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect, details_shown: bo
 
 /// One key hint together with the priority that decides whether it survives a
 /// narrow terminal. Higher priorities are kept first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Hint {
-    key: &'static str,
+    key: String,
     description: &'static str,
     priority: u8,
 }
 
 impl Hint {
     /// Cells this hint uses when rendered: the key, a space and the description.
-    fn width(self) -> usize {
-        UnicodeWidthStr::width(self.key) + 1 + UnicodeWidthStr::width(self.description)
+    fn width(&self) -> usize {
+        UnicodeWidthStr::width(self.key.as_str()) + 1 + UnicodeWidthStr::width(self.description)
     }
 }
 
-const fn hint(key: &'static str, description: &'static str, priority: u8) -> Hint {
+fn hint(key: impl Into<String>, description: &'static str, priority: u8) -> Hint {
     Hint {
-        key,
+        key: key.into(),
         description,
         priority,
     }
@@ -105,17 +106,43 @@ fn fit_hints(hints: &[Hint], width: u16) -> Vec<Hint> {
     hints
         .iter()
         .zip(chosen)
-        .filter_map(|(hint, keep)| keep.then_some(*hint))
+        .filter(|(_, keep)| *keep)
+        .map(|(hint, _)| hint.clone())
         .collect()
 }
 
+/// Browse-mode hint order. The hint bar shows these commands' first chord in
+/// this order; the label and priority come from the command's [`HintSpec`].
+const BROWSE_HINT_ORDER: &[&str] = &[
+    "help",
+    "connect",
+    "disconnect",
+    "forget",
+    "toggle_autoconnect",
+    "edit",
+    "add_hidden",
+    "toggle_wifi",
+    "rescan",
+    "filter",
+    "details",
+    "quit",
+];
+
+/// Confirm, failed, in-flight and overlay hints, in display order.
+const CONFIRM_HINT_ORDER: &[&str] = &["confirm", "cancel"];
+const FAILED_HINT_ORDER: &[&str] = &["retry", "close"];
+const IN_FLIGHT_HINT_ORDER: &[&str] = &["cancel"];
+const OVERLAY_HINT_ORDER: &[&str] = &["close"];
+
 fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
-    let enter = if ui.theme.ascii { "Enter" } else { "⏎" };
+    let ascii = ui.theme.ascii;
+    let enter = if ascii { "Enter" } else { "⏎" };
+    let keymap = ui.keymap();
     match mode {
         Mode::Browse(_) => {
-            let mut browse = browse_hints(enter);
+            let mut browse = ordered_hints(keymap.browse(), BROWSE_HINT_ORDER, ascii);
             if details_shown {
-                browse.retain(|hint| hint.key != "e");
+                browse.retain(|hint| hint.description != "details");
             }
             browse
         }
@@ -130,44 +157,51 @@ fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
         Mode::Connect(ConnectFlow::AgentPassword(_)) => {
             vec![hint(enter, "submit", 1), hint("Esc", "cancel", 0)]
         }
-        Mode::Connect(ConnectFlow::InFlight(_)) => vec![hint("Esc", "cancel connection", 0)],
+        Mode::Connect(ConnectFlow::InFlight(_)) => ordered_hints(
+            keymap.bindings(Context::InFlight),
+            IN_FLIGHT_HINT_ORDER,
+            ascii,
+        ),
         Mode::Connect(ConnectFlow::Failed(_)) => {
-            vec![hint(enter, "retry", 1), hint("Esc", "close", 0)]
+            ordered_hints(keymap.bindings(Context::Failed), FAILED_HINT_ORDER, ascii)
         }
-        Mode::ConfirmForget(_) => vec![hint(enter, "forget", 1), hint("Esc", "cancel", 0)],
+        Mode::ConfirmForget(_) => {
+            ordered_hints(keymap.bindings(Context::Confirm), CONFIRM_HINT_ORDER, ascii)
+        }
         Mode::Editor(editor) => {
             if editor.can_cycle_security() {
-                vec![
-                    hint(enter, "connect", 2),
-                    hint("Tab", "security", 1),
-                    hint("Esc", "cancel", 0),
-                ]
+                let mut list = vec![hint(enter, "connect", 2)];
+                if let Some(chord) = keymap
+                    .bindings(Context::Editor)
+                    .first_chord("cycle_security_next")
+                {
+                    list.push(hint(chord.label(ascii), "security", 1));
+                }
+                list.push(hint("Esc", "cancel", 0));
+                list
             } else if editor.is_add() {
                 vec![hint(enter, "connect", 1), hint("Esc", "cancel", 0)]
             } else {
                 vec![hint(enter, "save", 1), hint("Esc", "cancel", 0)]
             }
         }
-        Mode::Details(_) | Mode::Help(_) => vec![hint("Esc", "close", 0)],
+        Mode::Details(_) | Mode::Help(_) => {
+            ordered_hints(keymap.bindings(Context::Overlay), OVERLAY_HINT_ORDER, ascii)
+        }
     }
 }
 
-/// Browse-mode hints in display order, each with its fitting priority.
-fn browse_hints(enter: &'static str) -> Vec<Hint> {
-    vec![
-        hint("?", "help", 11),
-        hint(enter, "connect", 10),
-        hint("d", "disconnect", 9),
-        hint("x", "forget", 6),
-        hint("a", "autoconnect", 3),
-        hint("R", "edit", 5),
-        hint("H", "add hidden", 4),
-        hint("w", "wi-fi", 1),
-        hint("r", "rescan", 2),
-        hint("/", "filter", 8),
-        hint("e", "details", 7),
-        hint("q", "quit", 0),
-    ]
+/// Build hints from a context in `order`, using each command's first chord and
+/// its hint label and priority. Unbound commands are skipped.
+fn ordered_hints(bindings: &Bindings, order: &[&str], ascii: bool) -> Vec<Hint> {
+    order
+        .iter()
+        .filter_map(|command| {
+            let spec = bindings.hint(command)?;
+            let chord = bindings.first_chord(command)?;
+            Some(hint(chord.label(ascii), spec.label, spec.priority))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -199,14 +233,14 @@ mod tests {
     #[test]
     fn higher_priority_wins_when_only_one_fits() {
         let hints = [hint("a", "first", 1), hint("b", "second", 5)];
-        let width = bar_width(&[hints[1]]);
-        assert_eq!(fit_hints(&hints, width as u16), vec![hints[1]]);
+        let width = bar_width(&[hints[1].clone()]);
+        assert_eq!(fit_hints(&hints, width as u16), vec![hints[1].clone()]);
     }
 
     #[test]
     fn top_priority_always_stays() {
         let hints = [hint("a", "low", 1), hint("?", "help", 9)];
-        assert_eq!(fit_hints(&hints, 0), vec![hints[1]]);
+        assert_eq!(fit_hints(&hints, 0), vec![hints[1].clone()]);
     }
 
     #[test]
@@ -225,7 +259,7 @@ mod tests {
             hint("c", "two", 0),
         ];
         let width = 1 + hints[0].width() + SEPARATOR.len() + hints[2].width();
-        assert_eq!(fit_hints(&hints, width as u16), vec![hints[0]]);
+        assert_eq!(fit_hints(&hints, width as u16), vec![hints[0].clone()]);
     }
 
     #[test]
@@ -298,5 +332,33 @@ mod tests {
         assert!(hidden.iter().any(|hint| hint.key == "e"));
         assert!(!shown.iter().any(|hint| hint.key == "e"));
         assert_eq!(shown.len(), hidden.len() - 1);
+    }
+
+    #[test]
+    fn hints_follow_a_custom_keymap() {
+        use crate::keymap::Keymap;
+        use crate::state::mode::{Browse, Mode};
+        use crate::theme::Theme;
+        use crate::ui::Ui;
+
+        let table = "[browse]\nrescan = [\"F5\"]\n"
+            .parse::<toml::Table>()
+            .expect("parse keys");
+        let (keymap, warnings) = Keymap::from_config(&table);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let ui = Ui::with_keymap(Theme::new(false, false, false), keymap);
+        let list = super::hints(&Mode::Browse(Browse::new()), &ui, false);
+        assert!(
+            list.iter()
+                .any(|hint| hint.key == "F5" && hint.description == "rescan"),
+            "{list:?}"
+        );
+        assert!(
+            !list
+                .iter()
+                .any(|hint| hint.description == "rescan" && hint.key == "r"),
+            "{list:?}"
+        );
     }
 }

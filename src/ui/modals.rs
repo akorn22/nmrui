@@ -10,6 +10,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::keymap::Context;
 use crate::nm::SecurityKind;
 use crate::state::connect::ConnectFlow;
 use crate::state::mode::{ConnectionEditor, Details, Mode};
@@ -281,10 +282,10 @@ fn draw_in_flight(
 ) {
     let theme = &ui.theme;
     let title = " Connecting ".to_owned();
-    let footer = "Esc to cancel";
+    let footer = key_footer(ui, Context::InFlight, &[("cancel", "to cancel")]);
     let content_width = text_width(&title)
         .max(text_width(&target) + 3)
-        .max(text_width(footer));
+        .max(text_width(&footer));
     let rect = modal_rect(area, content_width, content_height(1, true));
     let block = modal_block(title, theme.yellow(), theme);
     let inner = block.inner(rect);
@@ -332,11 +333,15 @@ fn draw_failed(
         Span::styled(target, Style::default().fg(theme.fg())),
     ]);
     let message = error.to_string();
-    let footer = "Enter retry    Esc close";
+    let footer = key_footer(
+        ui,
+        Context::Failed,
+        &[("retry", "retry"), ("close", "close")],
+    );
     let content_width = text_width(&title)
         .max(line_width(&label))
         .max(text_width(&message))
-        .max(text_width(footer));
+        .max(text_width(&footer));
     // The message wraps, so its height depends on the width the modal ends up
     // with; measure the wrap at the width the modal will have.
     let provisional = modal_rect(area, content_width, content_height(1, true));
@@ -382,10 +387,14 @@ fn draw_confirm(frame: &mut Frame, ui: &Ui, area: Rect, name: &str) {
         "Delete this saved profile?",
         "Its secrets and settings will be removed from NetworkManager.",
     ];
-    let footer = "Enter forget    Esc cancel";
+    let footer = key_footer(
+        ui,
+        Context::Confirm,
+        &[("confirm", "forget"), ("cancel", "cancel")],
+    );
     let content_width = text_width(&title)
         .max(body.iter().map(|line| text_width(line)).max().unwrap_or(0))
-        .max(text_width(footer));
+        .max(text_width(&footer));
     let rect = modal_rect(area, content_width, content_height(2, true));
     let block = modal_block(title, theme.red(), theme);
     let inner = block.inner(rect);
@@ -581,25 +590,7 @@ fn draw_details(frame: &mut Frame, ui: &Ui, area: Rect, details: &Details) {
 
 fn draw_help(frame: &mut Frame, ui: &Ui, area: Rect) {
     let theme = &ui.theme;
-    let rows = [
-        ("j / k, ↓ / ↑", "move selection"),
-        ("g / G", "top / bottom"),
-        ("Ctrl-d / Ctrl-u", "half page down / up"),
-        ("Tab / Shift-Tab", "switch pane"),
-        ("h / l, 1–4", "switch tab"),
-        ("Enter", "connect / activate"),
-        ("d", "disconnect"),
-        ("x", "forget saved profile"),
-        ("a", "toggle autoconnect"),
-        ("R", "edit saved profile"),
-        ("H", "add hidden Wi-Fi"),
-        ("w", "toggle Wi-Fi radio"),
-        ("r", "rescan (cooldown-aware)"),
-        ("/", "filter current list"),
-        ("e", "details"),
-        ("?", "toggle this help"),
-        ("q", "quit"),
-    ];
+    let rows = ui.keymap().browse().help_rows(theme.ascii);
     let title = " Keybindings ".to_owned();
     let key_width = 18usize;
     let description_width = rows
@@ -637,6 +628,19 @@ fn draw_help(frame: &mut Frame, ui: &Ui, area: Rect) {
         Paragraph::new(lines).style(Style::default().bg(theme.surface())),
         inner,
     );
+}
+
+/// Build a modal footer from a context's first chords, e.g.
+/// `⏎ forget    Esc cancel`. Commands that are unbound are omitted.
+fn key_footer(ui: &Ui, context: Context, parts: &[(&str, &str)]) -> String {
+    parts
+        .iter()
+        .filter_map(|(command, verb)| {
+            let chord = ui.keymap().bindings(context).first_chord(command)?;
+            Some(format!("{} {verb}", chord.label(ui.theme.ascii)))
+        })
+        .collect::<Vec<_>>()
+        .join("    ")
 }
 
 fn modal_block<'a>(title: String, color: ratatui::style::Color, theme: &Theme) -> Block<'a> {
@@ -939,5 +943,23 @@ mod tests {
                 "row {y} touches the right border"
             );
         }
+    }
+
+    #[test]
+    fn modal_footer_uses_the_active_chords() {
+        let table = "[confirm]\nconfirm = [\"F5\"]\n"
+            .parse::<toml::Table>()
+            .expect("parse keys");
+        let (keymap, warnings) = crate::keymap::Keymap::from_config(&table);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ui = Ui::with_keymap(Theme::new(false, false, false), keymap);
+        assert_eq!(
+            super::key_footer(
+                &ui,
+                crate::keymap::Context::Confirm,
+                &[("confirm", "forget"), ("cancel", "cancel")]
+            ),
+            "F5 forget    Esc cancel"
+        );
     }
 }

@@ -17,7 +17,7 @@ use nmru::{
     app::App,
     cli::Cli,
     config::Config,
-    keymap,
+    keymap::{self, Keymap},
     nm::{agent, nmrs_backend::NmrsBackend, worker},
     theme::{self, Theme},
     ui::Ui,
@@ -42,6 +42,11 @@ async fn main() -> color_eyre::Result<()> {
         return Ok(());
     }
 
+    if cli.print_default_config {
+        print!("{}", nmru::config::default_config_toml());
+        return Ok(());
+    }
+
     let (config, mut warnings) = Config::load(cli.config.as_deref());
     let _log_guard = init_logging(cli.verbose);
 
@@ -49,6 +54,8 @@ async fn main() -> color_eyre::Result<()> {
     let theme_name = config.theme_name(cli.theme.as_deref());
     let (palette, theme_warnings) = theme::resolve_palette(&theme_name, &config.theme.colors);
     warnings.extend(theme_warnings);
+    let (keymap, keymap_warnings) = Keymap::from_config(&config.keys);
+    warnings.extend(keymap_warnings);
     for warning in &warnings {
         tracing::warn!("{warning}");
     }
@@ -83,7 +90,7 @@ async fn main() -> color_eyre::Result<()> {
 
     let mut app = App::new(&config);
     app.show_startup_warnings(&warnings, Instant::now());
-    let ui = Ui::new(theme);
+    let ui = Ui::with_keymap(theme, keymap);
 
     let mouse = config.ui.mouse;
     let mut terminal = ratatui::init();
@@ -126,7 +133,7 @@ async fn main() -> color_eyre::Result<()> {
                 match event {
                     Some(Ok(event)) => match event {
                         Event::Key(key) if key.kind == KeyEventKind::Press => {
-                            if let Some(action) = keymap::map_key(&key, app.mode())
+                            if let Some(action) = keymap::map_key(&key, app.mode(), ui.keymap())
                                 && dispatch(&mut app, &command_tx, action).await
                                     == ControlFlow::Quit
                             {

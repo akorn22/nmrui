@@ -9,6 +9,8 @@ use std::{
 use directories::BaseDirs;
 use serde::Deserialize;
 
+use crate::keymap::{Keymap, default_key_table};
+
 /// How icons are rendered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -18,7 +20,7 @@ pub enum IconMode {
     Ascii,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub icons: IconMode,
@@ -36,7 +38,7 @@ impl Default for UiConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct BehaviorConfig {
     pub scan_interval_secs: u64,
@@ -56,18 +58,33 @@ impl Default for BehaviorConfig {
 ///
 /// `colors` stays raw so one malformed entry does not invalidate the whole
 /// file; [`crate::theme::resolve_palette`] validates the entries at startup.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ThemeConfig {
     pub colors: toml::Table,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub ui: UiConfig,
     pub behavior: BehaviorConfig,
     pub theme: ThemeConfig,
+    /// Raw `[keys]` table. Kept untyped so one bad entry never discards the
+    /// rest of the file; [`crate::keymap::Keymap::from_config`] validates it.
+    #[serde(default)]
+    pub keys: toml::Table,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            ui: UiConfig::default(),
+            behavior: BehaviorConfig::default(),
+            theme: ThemeConfig::default(),
+            keys: default_key_table(),
+        }
+    }
 }
 
 impl Config {
@@ -133,6 +150,85 @@ impl Config {
     pub fn theme_name(&self, cli: Option<&str>) -> String {
         cli.map_or_else(|| self.ui.theme.clone(), str::to_owned)
     }
+
+    /// Build the active keymap from `[keys]`, with warnings for bad entries.
+    #[must_use]
+    pub fn keymap(&self) -> (Keymap, Vec<String>) {
+        Keymap::from_config(&self.keys)
+    }
+}
+
+/// A complete, commented `config.toml` with every default. It parses back into
+/// [`Config::default`] with no warnings.
+#[must_use]
+pub fn default_config_toml() -> String {
+    let mut out = String::from(
+        "# nmru configuration.\n\
+         #\n\
+         # Every key is optional. `nmru --print-default-config` prints this file;\n\
+         # copy it to ~/.config/nmru/config.toml and edit what you need.\n\
+         \n\
+         [ui]\n\
+         icons = \"nerd\"        # nerd | ascii\n\
+         theme = \"tokyonight\"  # any built-in theme name (see --list-themes)\n\
+         mouse = true\n\
+         \n\
+         [behavior]\n\
+         scan_interval_secs = 15\n\
+         confirm_forget = true\n\
+         \n\
+         # Built-in themes:\n\
+         #   tokyonight, tokyonight-storm, tokyonight-day, catppuccin-mocha, gruvbox-dark\n\
+         #\n\
+         # The theme selected above can be tweaked per color slot. Slots are\n\
+         # `#rrggbb` strings or xterm-256 indices 0-255. Unknown keys and\n\
+         # malformed values are ignored.\n\
+         [theme]\n\
+         # [theme.colors]\n\
+         # bg = \"#1a1b26\"\n\
+         # surface = \"#1f2335\"\n\
+         # selection = \"#292e42\"\n\
+         # fg = \"#c0caf5\"\n\
+         # muted = \"#565f89\"\n\
+         # blue = \"#7aa2f7\"\n\
+         # cyan = \"#7dcfff\"\n\
+         # purple = \"#bb9af7\"\n\
+         # green = \"#9ece6a\"\n\
+         # yellow = \"#e0af68\"\n\
+         # red = \"#f7768e\"\n\
+         # border = \"#3b4261\"\n\
+         # border_active = \"#7aa2f7\"\n\
+         \n\
+         # Key bindings. Each context is a table of commands; a command's list\n\
+         # replaces its default chords, and an empty list unbinds it:\n\
+         #\n\
+         #   [keys.browse]\n\
+         #   connect = [\"Enter\", \"l\"]\n\
+         #   next_tab = [\"L\"]\n\
+         #   rescan = []          # unbind\n\
+         #\n\
+         # A chord is a single case-sensitive character (\"j\", \"G\", \"?\"), a\n\
+         # named key (Enter, Esc, Tab, Backspace, Delete, Up, Down, Left, Right,\n\
+         # Home, End, PageUp, PageDown, Space, F1-F12), or a named key with\n\
+         # ctrl+ or alt+ (\"ctrl+d\", \"alt+x\"). Uppercase covers shifted\n\
+         # letters and shift+tab is the back-tab key; no other shift+<key> is\n\
+         # accepted.\n",
+    );
+    for context in crate::keymap::Context::ALL {
+        out.push_str(&format!("\n[keys.{}]\n", context.name()));
+        for spec in context.commands() {
+            out.push_str(&format!(
+                "{} = [{}]\n",
+                spec.name,
+                spec.default_chords
+                    .iter()
+                    .map(|chord| format!("\"{chord}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    out
 }
 
 /// `~/.config/nmru/config.toml`
@@ -152,7 +248,32 @@ pub fn log_path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, default_config_toml};
+
+    #[test]
+    fn printed_default_config_round_trips() {
+        let printed = default_config_toml();
+        let config: Config = toml::from_str(&printed).expect("printed config parses");
+        assert_eq!(config, Config::default());
+
+        let (_, keymap_warnings) = config.keymap();
+        assert!(keymap_warnings.is_empty(), "{keymap_warnings:?}");
+        let (_, theme_warnings) =
+            crate::theme::resolve_palette(&config.ui.theme, &config.theme.colors);
+        assert!(theme_warnings.is_empty(), "{theme_warnings:?}");
+    }
+
+    #[test]
+    fn a_config_without_keys_leaves_them_empty() {
+        // Field-level `default` keeps an absent `[keys]` from inheriting the
+        // default bindings as if they were user overrides.
+        let config: Config =
+            toml::from_str("[ui]\ntheme = \"gruvbox-dark\"\n").expect("parse config");
+        assert!(config.keys.is_empty());
+        let (keymap, warnings) = config.keymap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(keymap, crate::keymap::Keymap::default());
+    }
 
     #[test]
     fn theme_name_prefers_cli_then_config_then_default() {

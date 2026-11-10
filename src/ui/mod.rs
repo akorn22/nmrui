@@ -14,17 +14,33 @@ pub mod toasts;
 use ratatui::Frame;
 
 use crate::app::App;
+use crate::keymap::Keymap;
 use crate::theme::Theme;
 
-/// Bundles the theme with drawing code so tests can render deterministically.
+/// Bundles the theme and active keymap with drawing code so tests can render
+/// deterministically.
 pub struct Ui {
     pub theme: Theme,
+    keymap: Keymap,
 }
 
 impl Ui {
+    /// A UI with the default keymap.
     #[must_use]
     pub fn new(theme: Theme) -> Self {
-        Self { theme }
+        Self::with_keymap(theme, Keymap::default())
+    }
+
+    /// A UI with an explicit keymap built from the config.
+    #[must_use]
+    pub fn with_keymap(theme: Theme, keymap: Keymap) -> Self {
+        Self { theme, keymap }
+    }
+
+    /// The active keymap.
+    #[must_use]
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
     }
 
     /// Draw one frame.

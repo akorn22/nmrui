@@ -12,7 +12,7 @@ expression: "render(&app, WIDTH, HEIGHT, false)"
 │                     ││ 󰤨 │ Ctrl-d / Ctrl-u   half page down / up     │n 2.4G ▂▄__  34% 2437 MHz  │
 │                     ││   │ Tab / Shift-Tab   switch pane             │                           │
 │                     ││   │ h / l, 1–4        switch tab              │                           │
-│                     ││   │ Enter             connect / activate      │                           │
+│                     ││   │ ⏎                 connect / activate      │                           │
 │                     ││   │ d                 disconnect              │                           │
 │                     ││   │ x                 forget saved profile    │                           │
 │                     ││   │ a                 toggle autoconnect      │                           │

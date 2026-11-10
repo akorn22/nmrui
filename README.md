@@ -64,7 +64,7 @@ cargo build --release
 ## Usage
 
 ```sh
-nmru [--config PATH] [--ascii] [--theme NAME] [--list-themes] [-v...] [--version]
+nmru [--config PATH] [--ascii] [--theme NAME] [--list-themes] [--print-default-config] [-v...] [--version]
 ```
 
 | Flag | Meaning |
@@ -73,6 +73,7 @@ nmru [--config PATH] [--ascii] [--theme NAME] [--list-themes] [-v...] [--version
 | `--ascii` | Force ASCII icons and separators |
 | `--theme NAME` | Built-in theme name (see below) |
 | `--list-themes` | Print the built-in theme names and exit |
+| `--print-default-config` | Print a complete, commented config file and exit |
 | `-v`, `-vv` | Debug / trace logging |
 | `--version` | Print the version |
 
@@ -121,6 +122,47 @@ exists, nmru reuses that exact profile, leaves its security unchanged, and only
 marks it hidden, so the security choice is not shown. Edit works on the Saved
 tab and on a saved profile selected in any list.
 
+### Configurable keys
+
+Key bindings live under `[keys.<context>]`. Each context has a fixed set of
+commands; a command's list replaces its default chords, and an empty list
+unbinds it:
+
+```toml
+[keys.browse]
+connect = ["Enter", "l"]
+next_tab = ["L"]
+rescan = []          # unbind
+```
+
+A chord is a single case-sensitive character (`"j"`, `"G"`, `"?"`), a named key
+(`Enter`, `Esc`, `Tab`, `Backspace`, `Delete`, `Up`, `Down`, `Left`, `Right`,
+`Home`, `End`, `PageUp`, `PageDown`, `Space`, `F1`–`F12`), or a named key with
+`ctrl+` or `alt+` (`"ctrl+d"`, `"alt+x"`). Named keys are case-insensitive.
+Uppercase characters cover shifted letters, and `shift+tab` is the back-tab key;
+no other `shift+<key>` combination is accepted. `Ctrl-C` always quits and cannot
+be rebound. Text fields keep their fixed editing keys (characters, `Backspace`,
+`Delete`, `←`/`→`, `Home`/`End`, `Enter` to submit, `Esc` to cancel).
+
+The help overlay and the hint bar are generated from the active keymap, so they
+always show the keys actually in effect.
+
+| Context | Commands |
+|---|---|
+| `browse` | `move_down` `move_up` `top` `bottom` `half_page_down` `half_page_up` `switch_pane` `prev_tab` `next_tab` `tab_1`–`tab_4` `connect` `disconnect` `forget` `toggle_autoconnect` `toggle_wifi` `add_hidden` `edit` `rescan` `filter` `details` `help` `quit` `back` |
+| `confirm` | `confirm` `cancel` |
+| `failed` | `retry` `close` |
+| `overlay` | `close` |
+| `in_flight` | `cancel` |
+| `editor` | `cycle_security_next` `cycle_security_prev` |
+
+If a user chord is also another command's default in the same context, the user
+binding wins; the other command warns only if that leaves it unbound. If two
+user entries bind the same chord, the earlier command in the context wins and a
+warning is shown. Unknown contexts, unknown commands and unparsable chords each
+warn and are skipped. Warnings appear as startup toasts and in the log.
+`--print-default-config` prints a complete config with every default binding.
+
 The UI is designed to remain usable at 80×24. Below 60×18 it shows a
 "terminal too small" panel instead of a broken layout.
 
@@ -141,7 +183,13 @@ confirm_forget = true
 [theme.colors]        # optional per-color overrides for the selected theme
 blue = "#89b4fa"      # #rrggbb (case-insensitive)
 muted = 244           # or an xterm-256 index 0-255
+
+[keys.browse]         # optional key-binding overrides (see "Configurable keys")
+connect = ["Enter", "l"]
+rescan = []
 ```
+
+Run `nmru --print-default-config` for the complete, commented default file.
 
 `[theme.colors]` overrides individual palette slots on top of the selected
 theme. The keys are `bg`, `surface`, `selection`, `fg`, `muted`, `blue`,

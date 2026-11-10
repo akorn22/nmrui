@@ -28,6 +28,10 @@ pub struct Cli {
     #[arg(long)]
     pub list_themes: bool,
 
+    /// Print a complete default config file and exit
+    #[arg(long)]
+    pub print_default_config: bool,
+
     /// Increase log verbosity (repeat for trace)
     #[arg(short, long, action = ArgAction::Count)]
     pub verbose: u8,
