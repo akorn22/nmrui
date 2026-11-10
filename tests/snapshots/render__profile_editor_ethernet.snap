@@ -31,4 +31,4 @@ expression: "render(&app, 100, 30, false)"
 │ │   Ignore automatic DNS  off                                                                  │ │
 ╰─╰──────────────────────────────────────────────────────────────────────────────────────────────╯─╯
  EDIT │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
- Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Space toggle   l next choice
+ Ctrl-s save   Esc close   D delete   ⏎ edit   j next field   k previous field   Space toggle

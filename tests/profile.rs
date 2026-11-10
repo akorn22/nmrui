@@ -15,7 +15,7 @@ use std::{
 use nmrs::raw::zvariant::{OwnedValue, Str};
 use nmru::action::Secret;
 use nmru::nm::{
-    AppError, BackendEvents, NetworkBackend, RawSettings, Snapshot, Target,
+    AppError, BackendEvents, NetworkBackend, NewProfileKind, RawSettings, Snapshot, Target,
     profile::{
         self, Band, IpAddress, IpMethod, IpRoute, KeyMgmt, MacSetting, ParseWarning,
         ProfileSettings, PskStorage, SecurityEdit, SecurityMode,
@@ -275,6 +275,62 @@ fn unexpected_type_warns_and_keeps_the_default() {
         section: "connection".to_owned(),
         key: "autoconnect".to_owned(),
     }));
+}
+
+// ---------------------------------------------------------------------------
+// New profile templates
+// ---------------------------------------------------------------------------
+
+fn section_keys(section: &HashMap<String, OwnedValue>) -> Vec<&str> {
+    let mut keys: Vec<&str> = section.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn bytes(value: &OwnedValue) -> Vec<u8> {
+    Vec::<u8>::try_from(value.try_clone().expect("clone")).expect("byte string")
+}
+
+#[test]
+fn new_profile_templates_have_exactly_the_expected_keys() {
+    let wifi = profile::new_profile_template(NewProfileKind::Wifi, Uuid::new_v4());
+    let mut sections: Vec<&str> = wifi.keys().map(String::as_str).collect();
+    sections.sort_unstable();
+    assert_eq!(sections, ["802-11-wireless", "connection", "ipv4", "ipv6"]);
+    assert_eq!(
+        section_keys(&wifi["connection"]),
+        ["autoconnect", "id", "type", "uuid"]
+    );
+    assert_eq!(section_keys(&wifi["802-11-wireless"]), ["mode", "ssid"]);
+    assert_eq!(section_keys(&wifi["ipv4"]), ["method"]);
+    assert_eq!(section_keys(&wifi["ipv6"]), ["method"]);
+    assert_eq!(text(&wifi["connection"]["id"]), "");
+    assert_eq!(text(&wifi["connection"]["type"]), "802-11-wireless");
+    assert!(bool::try_from(wifi["connection"]["autoconnect"].try_clone().unwrap()).unwrap());
+    assert_eq!(text(&wifi["802-11-wireless"]["mode"]), "infrastructure");
+    assert!(bytes(&wifi["802-11-wireless"]["ssid"]).is_empty());
+    assert_eq!(text(&wifi["ipv4"]["method"]), "auto");
+    assert_eq!(text(&wifi["ipv6"]["method"]), "auto");
+    // `uuid` is a fresh v4.
+    let uuid = Uuid::parse_str(&text(&wifi["connection"]["uuid"])).expect("template uuid");
+    assert_eq!(uuid.get_version(), Some(uuid::Version::Random));
+
+    let ethernet = profile::new_profile_template(NewProfileKind::Ethernet, Uuid::new_v4());
+    let mut sections: Vec<&str> = ethernet.keys().map(String::as_str).collect();
+    sections.sort_unstable();
+    assert_eq!(sections, ["802-3-ethernet", "connection", "ipv4", "ipv6"]);
+    assert_eq!(
+        section_keys(&ethernet["connection"]),
+        ["autoconnect", "id", "type", "uuid"]
+    );
+    assert!(section_keys(&ethernet["802-3-ethernet"]).is_empty());
+    assert_eq!(text(&ethernet["connection"]["type"]), "802-3-ethernet");
+    assert_eq!(text(&ethernet["connection"]["id"]), "");
+    assert!(bool::try_from(ethernet["connection"]["autoconnect"].try_clone().unwrap()).unwrap());
+    assert_eq!(text(&ethernet["ipv4"]["method"]), "auto");
+    assert_eq!(text(&ethernet["ipv6"]["method"]), "auto");
+    let uuid = Uuid::parse_str(&text(&ethernet["connection"]["uuid"])).expect("template uuid");
+    assert_eq!(uuid.get_version(), Some(uuid::Version::Random));
 }
 
 // ---------------------------------------------------------------------------
@@ -876,6 +932,11 @@ impl NetworkBackend for RecordingBackend {
     }
 
     async fn update_profile(&self, _uuid: Uuid, settings: RawSettings) -> Result<(), AppError> {
+        *self.recorded.lock().expect("lock") = Some(settings);
+        Ok(())
+    }
+
+    async fn add_profile(&self, settings: RawSettings) -> Result<(), AppError> {
         *self.recorded.lock().expect("lock") = Some(settings);
         Ok(())
     }

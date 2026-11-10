@@ -11,8 +11,8 @@ use insta::assert_snapshot;
 use nmru::{
     action::{Action, BackendEvent, SecretRequestId},
     app::App,
-    nm::RawSettings,
-    state::form::FieldKey,
+    nm::{NewProfileKind, RawSettings},
+    state::form::{Existing, FieldKey, New},
     theme::{self, Theme},
     ui::Ui,
 };
@@ -74,10 +74,17 @@ fn open_profile_editor(app: &mut App, uuid: Uuid, fixture: &str) -> RawSettings 
     raw
 }
 
-fn form_editor(app: &mut App) -> &mut nmru::state::form::ProfileEditor {
+fn form_editor(app: &mut App) -> &mut nmru::state::form::ProfileEditor<Existing> {
     match app.mode_mut() {
         nmru::state::mode::Mode::ProfileEditor(editor) => editor,
         _ => panic!("expected profile editor"),
+    }
+}
+
+fn new_form_editor(app: &mut App) -> &mut nmru::state::form::ProfileEditor<New> {
+    match app.mode_mut() {
+        nmru::state::mode::Mode::NewProfileEditor(editor) => editor,
+        _ => panic!("expected new profile editor"),
     }
 }
 
@@ -165,6 +172,36 @@ fn rename_modal() {
     let rendered = render(&app, WIDTH, HEIGHT, false);
     assert!(rendered.contains("Edit saved profile"));
     assert!(rendered.contains("wg-home"));
+}
+
+#[test]
+fn new_profile_chooser() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn new_wifi_profile_form() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    assert_snapshot!(render(&app, 100, 34, false));
+}
+
+#[test]
+fn new_wifi_password_field_has_no_unchanged_hint() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    new_form_editor(&mut app).set_cursor(FieldKey::SecurityPassword);
+    dispatch(&mut app, Action::EditField);
+
+    let rendered = render(&app, 100, 34, false);
+    assert!(
+        !rendered.contains("unchanged"),
+        "a new password must not offer an 'unchanged' hint:\n{rendered}"
+    );
 }
 
 #[test]

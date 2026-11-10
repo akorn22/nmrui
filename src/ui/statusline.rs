@@ -121,6 +121,7 @@ fn mode_color(mode: &Mode, ui: &Ui) -> ratatui::style::Color {
             }
         }
         Mode::ProfileEditor(_) => theme.cyan(),
+        Mode::NewProfileEditor(_) | Mode::Chooser(_) => theme.cyan(),
         Mode::Details(_) | Mode::Help(_) => theme.cyan(),
     }
 }

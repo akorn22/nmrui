@@ -5,6 +5,7 @@ mod common;
 #[path = "support/settings.rs"]
 mod settings;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use nmrs::raw::zvariant::{OwnedValue, Str};
@@ -12,11 +13,11 @@ use nmru::{
     action::{Action, BackendEvent, Command, WalletChange},
     app::App,
     nm::{
-        RawSettings,
+        NewProfileKind, RawSettings, Target,
         profile::{self, ProfileSettings},
     },
-    state::form::{FieldKey, Form, ProfileEditor},
-    state::mode::Mode,
+    state::form::{Existing, FieldKey, Form, New, ProfileEditor},
+    state::mode::{Browse, Mode},
 };
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
@@ -67,15 +68,33 @@ fn map_text(map: &RawSettings, section: &str, key: &str) -> String {
     String::try_from(map[section][key].try_clone().expect("clone")).expect("string")
 }
 
+fn map_bytes(map: &RawSettings, section: &str, key: &str) -> Vec<u8> {
+    Vec::<u8>::try_from(map[section][key].try_clone().expect("clone")).expect("bytes")
+}
+
 fn map_u32(map: &RawSettings, section: &str, key: &str) -> u32 {
     u32::try_from(map[section][key].try_clone().expect("clone")).expect("u32")
 }
 
-fn editor(app: &mut App) -> &mut ProfileEditor {
+fn editor(app: &mut App) -> &mut ProfileEditor<Existing> {
     match app.mode_mut() {
         Mode::ProfileEditor(editor) => editor,
         _ => panic!("expected profile editor"),
     }
+}
+
+fn create_editor(app: &mut App) -> &mut ProfileEditor<New> {
+    match app.mode_mut() {
+        Mode::NewProfileEditor(editor) => editor,
+        _ => panic!("expected new profile editor"),
+    }
+}
+
+/// Open the create form for `kind` from the browse mode.
+fn open_create(app: &mut App, kind: NewProfileKind) {
+    app.dispatch(Action::NewProfile, now());
+    app.dispatch(Action::SelectNewProfile(kind), now());
+    assert!(matches!(app.mode(), Mode::NewProfileEditor(_)));
 }
 
 #[test]
@@ -194,7 +213,7 @@ fn navigation_skips_read_only_fields() {
     }
 }
 
-fn field_index(editor: &ProfileEditor, key: FieldKey) -> usize {
+fn field_index(editor: &ProfileEditor<Existing>, key: FieldKey) -> usize {
     editor
         .form()
         .fields()
@@ -494,4 +513,270 @@ fn load_error_stays_in_browse_and_toasts() {
         app.toasts().iter().last().map(|toast| toast.text()),
         Some("Could not load profile: nope")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Creating a new profile
+// ---------------------------------------------------------------------------
+
+#[test]
+fn new_profile_opens_the_chooser_then_the_create_form() {
+    let mut app = common::app();
+    let dispatch = app.dispatch(Action::NewProfile, now());
+    assert!(dispatch.commands.is_empty());
+    let Mode::Chooser(chooser) = app.mode() else {
+        panic!("expected the chooser");
+    };
+    assert_eq!(chooser.selected(), NewProfileKind::Wifi);
+
+    app.dispatch(Action::Move(1), now());
+    let Mode::Chooser(chooser) = app.mode() else {
+        panic!("expected the chooser");
+    };
+    assert_eq!(chooser.selected(), NewProfileKind::Ethernet);
+
+    let dispatch = app.dispatch(Action::SelectNewProfile(NewProfileKind::Wifi), now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::NewProfileEditor(_)));
+}
+
+#[test]
+fn chooser_cancel_returns_to_browse() {
+    let mut app = common::app();
+    app.dispatch(Action::NewProfile, now());
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+}
+
+#[test]
+fn creating_a_wifi_profile_without_a_password_is_a_field_error() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wifi);
+    create_editor(&mut app).set_text(FieldKey::WifiSsid, "Home");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(dispatch.commands.is_empty());
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the create form");
+    };
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::SecurityPassword)
+            .and_then(|field| field.error()),
+        Some("a password is required to enable WPA2")
+    );
+}
+
+#[test]
+fn creating_a_wifi_profile_emits_add_profile() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wifi);
+    let editor = create_editor(&mut app);
+    editor.set_text(FieldKey::WifiSsid, "Home");
+    editor.set_text(FieldKey::SecurityPassword, "correct horse");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+        panic!("expected AddProfile");
+    };
+    assert_eq!(map_text(map, "connection", "id"), "Home");
+    assert_eq!(map_bytes(map, "802-11-wireless", "ssid"), b"Home");
+    assert!(matches!(wallet, WalletChange::None));
+}
+
+#[test]
+fn a_duplicate_ssid_warns_but_still_creates() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wifi);
+    let editor = create_editor(&mut app);
+    editor.set_text(FieldKey::WifiSsid, "office");
+    editor.set_text(FieldKey::SecurityPassword, "correct horse");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(dispatch.commands[0], Command::AddProfile { .. }));
+    assert!(
+        app.toasts()
+            .iter()
+            .any(|toast| toast.text() == "another saved profile, office, uses this SSID"),
+        "missing duplicate-SSID warning: {:?}",
+        app.toasts()
+            .iter()
+            .map(|toast| toast.text())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn create_mode_has_no_delete() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wifi);
+    let dispatch = app.dispatch(Action::DeleteProfile, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::NewProfileEditor(_)));
+}
+
+#[test]
+fn creating_an_ethernet_profile_with_a_name_emits_add_profile() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Ethernet);
+    let editor = create_editor(&mut app);
+    editor.set_text(FieldKey::ConnectionId, "Wired new");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    match &dispatch.commands[0] {
+        Command::AddProfile { map, .. } => {
+            assert_eq!(map_text(map, "connection", "type"), "802-3-ethernet");
+            assert_eq!(map_text(map, "connection", "id"), "Wired new");
+        }
+        _ => panic!("expected AddProfile"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Creating the map
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_new_wifi_map_matches_the_literal_expectation() {
+    let mut editor = ProfileEditor::new_profile(NewProfileKind::Wifi, Browse::new());
+    editor.set_text(FieldKey::WifiSsid, "Home");
+    editor.set_text(FieldKey::SecurityPassword, "correct horse");
+    let save = editor.prepare_save().expect("a valid new profile");
+
+    assert_eq!(map_text(&save.map, "connection", "id"), "Home");
+    assert_eq!(map_text(&save.map, "connection", "type"), "802-11-wireless");
+    assert_eq!(map_bytes(&save.map, "802-11-wireless", "ssid"), b"Home");
+    assert_eq!(
+        map_text(&save.map, "802-11-wireless", "security"),
+        "802-11-wireless-security"
+    );
+    assert_eq!(
+        map_text(&save.map, "802-11-wireless-security", "key-mgmt"),
+        "wpa-psk"
+    );
+    assert_eq!(
+        map_u32(&save.map, "802-11-wireless-security", "psk-flags"),
+        0
+    );
+    assert_eq!(
+        map_text(&save.map, "802-11-wireless-security", "psk"),
+        "correct horse"
+    );
+    assert_eq!(map_text(&save.map, "ipv4", "method"), "auto");
+    assert_eq!(map_text(&save.map, "ipv6", "method"), "auto");
+    assert!(matches!(save.wallet, WalletChange::None));
+}
+
+#[test]
+fn a_new_wallet_password_is_stored_not_written_to_the_map() {
+    let mut editor = ProfileEditor::new_profile(NewProfileKind::Wifi, Browse::new());
+    editor.set_text(FieldKey::WifiSsid, "Home");
+    editor.set_choice(FieldKey::SecurityStorage, 1); // Wallet
+    editor.set_text(FieldKey::SecurityPassword, "correct horse");
+    let save = editor.prepare_save().expect("a valid new profile");
+
+    assert!(!save.map["802-11-wireless-security"].contains_key("psk"));
+    assert_eq!(
+        map_u32(&save.map, "802-11-wireless-security", "psk-flags"),
+        1
+    );
+    assert!(matches!(&save.wallet, WalletChange::Store(psk) if psk.expose() == "correct horse"));
+}
+
+#[test]
+fn a_new_ethernet_map_carries_the_manual_address_and_gateway() {
+    let mut editor = ProfileEditor::new_profile(NewProfileKind::Ethernet, Browse::new());
+    editor.set_text(FieldKey::ConnectionId, "Wired new");
+    editor.set_choice(FieldKey::Ipv4Method, 1); // manual
+    editor.set_text(FieldKey::Ipv4Addresses, "192.168.90.10/24");
+    editor.set_text(FieldKey::Ipv4Gateway, "192.168.90.1");
+    let save = editor.prepare_save().expect("a valid new profile");
+
+    assert_eq!(map_text(&save.map, "ipv4", "method"), "manual");
+    assert_eq!(map_text(&save.map, "ipv4", "gateway"), "192.168.90.1");
+    assert!(!save.map["ipv4"].contains_key("addresses"));
+    let rows = Vec::<HashMap<String, OwnedValue>>::try_from(
+        save.map["ipv4"]["address-data"]
+            .try_clone()
+            .expect("clone address-data"),
+    )
+    .expect("address rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        String::try_from(rows[0]["address"].try_clone().unwrap()).unwrap(),
+        "192.168.90.10"
+    );
+    assert_eq!(
+        u32::try_from(rows[0]["prefix"].try_clone().unwrap()).unwrap(),
+        24
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Deleting from the editor
+// ---------------------------------------------------------------------------
+
+#[test]
+fn deleting_from_the_editor_confirms_then_forgets() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    open_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+
+    let dispatch = app.dispatch(Action::DeleteProfile, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::ConfirmForget(_)));
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::Forget { target } => {
+            assert!(matches!(target, Target::Profile { uuid, .. } if *uuid == common::OFFICE));
+        }
+        _ => panic!("expected Forget"),
+    }
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+}
+
+#[test]
+fn cancelling_delete_returns_to_the_editor_with_edits() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    open_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+    editor(&mut app).set_text(FieldKey::ConnectionId, "renamed");
+
+    app.dispatch(Action::DeleteProfile, now());
+    assert!(matches!(app.mode(), Mode::ConfirmForget(_)));
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(dispatch.commands.is_empty());
+
+    let editor = editor(&mut app);
+    assert_eq!(
+        editor.form().field(FieldKey::ConnectionId).unwrap().value(),
+        "renamed"
+    );
+}
+
+#[test]
+fn the_delete_target_keeps_the_profiles_interface() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    open_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+
+    app.dispatch(Action::DeleteProfile, now());
+    let dispatch = app.dispatch(Action::Enter, now());
+    match &dispatch.commands[0] {
+        Command::Forget { target } => {
+            assert!(matches!(
+                target,
+                Target::Profile {
+                    interface: Some(interface),
+                    ..
+                } if interface == "nmrufx1"
+            ));
+        }
+        _ => panic!("expected Forget"),
+    }
 }

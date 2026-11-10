@@ -536,6 +536,32 @@ impl NetworkBackend for NmrsBackend {
         Ok(())
     }
 
+    async fn add_profile(&self, settings: RawSettings) -> Result<(), AppError> {
+        use nmrs::raw::zbus::Proxy;
+        use nmrs::raw::zvariant::{DynamicTuple, OwnedObjectPath};
+
+        let connection = self.nm.dbus_connection();
+
+        // Mirror `update_profile`: talk to the Settings object directly, but
+        // create a brand-new profile with `AddConnection` instead of replacing
+        // one. `nmrs` keeps its settings proxy private, so it is rebuilt here.
+        let settings_proxy = Proxy::new(
+            connection,
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager/Settings",
+            "org.freedesktop.NetworkManager.Settings",
+        )
+        .await
+        .map_err(add_dbus_error)?;
+
+        let body = DynamicTuple((settings,));
+        let _path: OwnedObjectPath = settings_proxy
+            .call("AddConnection", &body)
+            .await
+            .map_err(add_dbus_error)?;
+        Ok(())
+    }
+
     async fn forget(&self, target: &Target) -> Result<(), AppError> {
         match target {
             Target::Wifi { ssid, .. } => self.nm.forget(ssid).await.map_err(AppError::from),
@@ -564,6 +590,11 @@ impl NetworkBackend for NmrsBackend {
 /// Map a low-level D-Bus failure from the profile write path to an [`AppError`].
 fn profile_dbus_error(error: nmrs::raw::zbus::Error) -> AppError {
     AppError::Backend(format!("profile update failed: {error}"))
+}
+
+/// Map a low-level D-Bus failure from the profile create path to an [`AppError`].
+fn add_dbus_error(error: nmrs::raw::zbus::Error) -> AppError {
+    AppError::Backend(format!("profile create failed: {error}"))
 }
 
 fn required_secret(secret: Option<&str>) -> Result<String, AppError> {

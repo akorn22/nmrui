@@ -37,6 +37,8 @@ struct FakeBackend {
     started: mpsc::UnboundedSender<()>,
     deactivations: AtomicUsize,
     update_fails: AtomicBool,
+    add_fails: AtomicBool,
+    adds: Mutex<Vec<RawSettings>>,
     nudges: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
     ready: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
@@ -49,6 +51,8 @@ impl FakeBackend {
             started,
             deactivations: AtomicUsize::new(0),
             update_fails: AtomicBool::new(false),
+            add_fails: AtomicBool::new(false),
+            adds: Mutex::new(Vec::new()),
             nudges: Mutex::new(None),
             ready: Mutex::new(None),
         });
@@ -73,6 +77,8 @@ impl FakeBackend {
             started,
             deactivations: AtomicUsize::new(0),
             update_fails: AtomicBool::new(false),
+            add_fails: AtomicBool::new(false),
+            adds: Mutex::new(Vec::new()),
             nudges: Mutex::new(Some(nudge_rx)),
             ready: Mutex::new(Some(ready_tx)),
         });
@@ -81,6 +87,15 @@ impl FakeBackend {
 
     fn fail_updates(&self) {
         self.update_fails.store(true, Ordering::SeqCst);
+    }
+
+    fn fail_adds(&self) {
+        self.add_fails.store(true, Ordering::SeqCst);
+    }
+
+    /// Every map passed to `add_profile`, in order.
+    fn added(&self) -> Vec<RawSettings> {
+        self.adds.lock().expect("adds lock").clone()
     }
 }
 
@@ -133,6 +148,15 @@ impl NetworkBackend for FakeBackend {
     ) -> Result<(), AppError> {
         if self.update_fails.load(Ordering::SeqCst) {
             Err(AppError::Message("update refused".into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn add_profile(&self, settings: RawSettings) -> Result<(), AppError> {
+        self.adds.lock().expect("adds lock").push(settings);
+        if self.add_fails.load(Ordering::SeqCst) {
+            Err(AppError::Message("add refused".into()))
         } else {
             Ok(())
         }
@@ -538,6 +562,83 @@ async fn a_wallet_failure_after_update_is_a_warning_toast() {
     }
     // The refresh snapshot still follows.
     let _ = harness.event().await;
+
+    harness.shutdown().await;
+}
+
+/// A map with `connection.id` and `connection.uuid`, the way the create form
+/// produces one.
+fn add_profile_map(id: &str, uuid: Uuid) -> RawSettings {
+    let mut connection = HashMap::new();
+    connection.insert("id".to_owned(), OwnedValue::from(Str::from(id)));
+    connection.insert(
+        "uuid".to_owned(),
+        OwnedValue::from(Str::from(uuid.to_string())),
+    );
+    let mut map = RawSettings::new();
+    map.insert("connection".to_owned(), connection);
+    map
+}
+
+#[tokio::test]
+async fn add_profile_sends_the_map_then_stores_the_wallet_password() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(Arc::clone(&backend));
+    let uuid = Uuid::from_u128(77);
+    let map = add_profile_map("home", uuid);
+
+    harness
+        .command(Command::AddProfile {
+            map: map.clone(),
+            wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert_eq!(
+                operation,
+                Operation::AddProfile {
+                    name: "home".into()
+                }
+            );
+            assert_eq!(result, Ok(()));
+        }
+        _ => panic!("expected an AddProfile OperationResult"),
+    }
+    // The refresh snapshot follows the wallet write.
+    let _ = harness.event().await;
+    assert_eq!(backend.added(), vec![map]);
+    assert_eq!(
+        harness.store.stored(),
+        vec![(uuid, "home".to_owned(), "hunter2!!".to_owned())]
+    );
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_add_does_not_touch_the_wallet() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    backend.fail_adds();
+    let mut harness = Harness::start(Arc::clone(&backend));
+    let uuid = Uuid::from_u128(78);
+
+    harness
+        .command(Command::AddProfile {
+            map: add_profile_map("home", uuid),
+            wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert!(matches!(operation, Operation::AddProfile { .. }));
+            assert!(result.is_err());
+        }
+        _ => panic!("expected a failed AddProfile"),
+    }
+    assert!(harness.store.stored().is_empty());
 
     harness.shutdown().await;
 }

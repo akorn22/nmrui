@@ -12,7 +12,7 @@ use futures::Stream;
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use profile::{ProfileSettings, RawSettings, ValidProfile};
+pub use profile::{NewProfileKind, ProfileSettings, RawSettings, ValidProfile};
 
 /// Errors surfaced to the UI. They are intentionally small and human-readable:
 /// the UI only needs enough information to pick a toast or a retry path.
@@ -598,6 +598,17 @@ pub trait NetworkBackend: Send + Sync + 'static {
     fn update_profile(
         &self,
         uuid: Uuid,
+        settings: RawSettings,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
+
+    /// Create a new saved profile from a complete settings map.
+    ///
+    /// The map comes whole cloth from
+    /// [`profile::edit_to_map`](profile::edit_to_map) over a
+    /// [`new_profile_template`](profile::new_profile_template) and is sent with
+    /// NetworkManager's `Settings.AddConnection`.
+    fn add_profile(
+        &self,
         settings: RawSettings,
     ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
 

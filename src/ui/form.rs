@@ -9,7 +9,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::state::form::{EditBuffer, Field, FieldKey, FormState, ProfileEditor, Section};
+use crate::state::form::{EditBuffer, EditorStyle, Field, FormState, ProfileEditor, Section};
 use crate::theme::Theme;
 use crate::ui::Ui;
 use crate::ui::columns::{fit, pad};
@@ -21,13 +21,10 @@ use crate::ui::modals::{centered, draw_shadow_and_clear, input_line, modal_block
 const FORM_MAX_WIDTH: u16 = 100;
 
 /// Draw the profile editor.
-pub fn draw(frame: &mut Frame, ui: &Ui, area: Rect, editor: &ProfileEditor) {
+pub fn draw<S: EditorStyle>(frame: &mut Frame, ui: &Ui, area: Rect, editor: &ProfileEditor<S>) {
     let theme = &ui.theme;
     let form = editor.form();
-    let title = match form.field(FieldKey::ConnectionId) {
-        Some(field) => format!(" Profile · {} ", field.value()),
-        None => " Profile ".to_owned(),
-    };
+    let title = editor.title();
 
     let rows = form_rows(form);
     let body_height = rows.len() as u16;
@@ -77,14 +74,17 @@ pub fn draw(frame: &mut Frame, ui: &Ui, area: Rect, editor: &ProfileEditor) {
                         Style::default().bg(theme.selection()).fg(theme.fg()),
                     );
                 }
+                let editing = form
+                    .editing()
+                    .and_then(|(edit_index, buffer)| (edit_index == *index).then_some(buffer));
                 let line = field_line(
                     field,
-                    *index,
-                    form.editing(),
+                    editing,
                     label_width,
                     row_area.width,
                     selected,
                     theme,
+                    editor.secret_hint(),
                 );
                 frame.render_widget(
                     Paragraph::new(line).style(Style::default().bg(if selected {
@@ -146,12 +146,12 @@ fn form_rows(form: &FormState) -> Vec<FormRow> {
 
 fn field_line(
     field: &Field,
-    index: usize,
-    editing: Option<(usize, EditBuffer<'_>)>,
+    editing: Option<EditBuffer<'_>>,
     label_width: usize,
     width: u16,
     selected: bool,
     theme: &Theme,
+    secret_hint: &str,
 ) -> Line<'static> {
     let marker = if field.changed() {
         Span::styled("•", Style::default().fg(theme.yellow()))
@@ -173,19 +173,19 @@ fn field_line(
 
     let value_width = (width as usize).saturating_sub(3 + label_width + 2);
     match editing {
-        Some((edit_index, EditBuffer::Text(input))) if edit_index == index => {
+        Some(EditBuffer::Text(input)) => {
             spans.extend(
                 input_line(input.value(), input.cursor(), value_width, false, "", theme).spans,
             );
         }
-        Some((edit_index, EditBuffer::Secret(input))) if edit_index == index => {
+        Some(EditBuffer::Secret(input)) => {
             spans.extend(
                 input_line(
                     input.value(),
                     input.cursor(),
                     value_width,
                     true,
-                    "unchanged",
+                    secret_hint,
                     theme,
                 )
                 .spans,

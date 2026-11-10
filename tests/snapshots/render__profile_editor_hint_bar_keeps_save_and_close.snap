@@ -25,4 +25,4 @@ expression: "render(&app, 80, 24, false)"
 │ │   Addresses             fd00::10/64                                      │ │
 ╰─│   Gateway               fd00::1                                          │─╯
  E╰──────────────────────────────────────────────────────────────────────────╯
- Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field
+ Ctrl-s save   Esc close   D delete   ⏎ edit   j next field   k previous field

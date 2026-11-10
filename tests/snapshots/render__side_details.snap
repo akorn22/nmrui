@@ -46,4 +46,4 @@ expression: "render(&app, 160, 45, false)"
 │                     ││                                                                                                         ││                            │
 ╰─────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰────────────────────────────╯
  NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
- ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R edit   H add hidden   w wi-fi   r rescan   / filter   q quit
+ ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R edit   n new   H add hidden   w wi-fi   r rescan   / filter   q quit

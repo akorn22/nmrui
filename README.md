@@ -31,6 +31,8 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 - A shared add/edit profile editor for hidden-network joins, saved-profile
   renaming (`connection.id`), autoconnect, and Wi-Fi security (mode, password,
   password storage)
+- Creating new Wi-Fi and Ethernet profiles from a minimal template, and deleting
+  a saved profile from its editor
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -109,6 +111,7 @@ Names are case-insensitive. `--theme` overrides `ui.theme`.
 | `a` | Toggle autoconnect |
 | `R` | Edit the selected saved profile name |
 | `H` | Add a hidden Wi-Fi network |
+| `n` | New Wi-Fi or Ethernet profile |
 | `w` | Toggle the Wi-Fi radio |
 | `r` | Rescan Wi-Fi (cooldown-aware) |
 | `/` | Filter the current list |
@@ -124,6 +127,21 @@ WPA2/WPA3 mixed security. If a saved Wi-Fi profile with the typed SSID already
 exists, nmru reuses that exact profile, leaves its security unchanged, and only
 marks it hidden, so the security choice is not shown. Edit works on the Saved
 tab and on a saved profile selected in any list.
+
+`n` opens a small chooser for a **new** profile: `w` picks Wi-Fi, `e` picks
+Ethernet, and `j` / `k` plus `Enter` choose the highlighted one. The create form
+is the same editor as above, opened over a minimal template. A new Wi-Fi profile
+starts as WPA2 with **System** password storage and an empty SSID; leave the name
+empty and the SSID is used as the connection name. Saving sends the profile to
+NetworkManager with `Settings.AddConnection`, and a wallet-owned password is
+stored in the Secret Service like any other. If a saved Wi-Fi profile already
+uses the same SSID, nmru still creates the profile but warns that another
+profile uses it.
+
+From the editor, `D` deletes the profile: it opens the same confirmation as `x`,
+and confirming removes the profile (and its wallet entry) and closes the editor.
+Cancelling returns to the editor with every edit intact. The create form has no
+delete.
 
 ### Wallet
 
@@ -212,12 +230,14 @@ always show the keys actually in effect.
 
 | Context | Commands |
 |---|---|
-| `browse` | `move_down` `move_up` `top` `bottom` `half_page_down` `half_page_up` `switch_pane` `prev_tab` `next_tab` `tab_1`–`tab_4` `connect` `disconnect` `forget` `toggle_autoconnect` `toggle_wifi` `add_hidden` `edit` `rescan` `filter` `details` `help` `quit` `back` |
+| `browse` | `move_down` `move_up` `top` `bottom` `half_page_down` `half_page_up` `switch_pane` `prev_tab` `next_tab` `tab_1`–`tab_4` `connect` `disconnect` `forget` `toggle_autoconnect` `toggle_wifi` `add_hidden` `edit` `new_profile` `rescan` `filter` `details` `help` `quit` `back` |
 | `confirm` | `confirm` `cancel` |
 | `failed` | `retry` `close` |
 | `overlay` | `close` |
 | `in_flight` | `cancel` |
+| `chooser` | `move_down` `move_up` `wifi` `ethernet` `confirm` `cancel` |
 | `editor` | `cycle_security_next` `cycle_security_prev` |
+| `form` | `next_field` `prev_field` `edit_field` `toggle` `cycle_next` `cycle_prev` `save` `delete` `close` `top` `bottom` |
 | `agent_prompt` | `toggle_remember` |
 
 If a user chord is also another command's default in the same context, the user

@@ -1,0 +1,32 @@
+---
+source: tests/render.rs
+expression: "render(&app, WIDTH, HEIGHT, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────────────────────────╮
+│ 󰤨 wlan0    connected││ 󰤨 home-5G                                   WPA2   5G ▂▄▆█  92% 5180 MHz 󰄬│
+│ 󰈀 eth0  disconnected││ 󰤨 office                                    WPA3 2.4G ▂▄▆_  70% 2437 MHz 󰉉│
+│── Radios ───────────││ 󰤨 Corp                                    802.1X   5G ▂▄▆█  80% 5180 MHz  │
+│ 󰤨 Wi-Fi           on││ 󰤨 neighbours                                WPA2 2.4G ▂▄▆_  61% 2437 MHz  │
+│ 󰢾 WWAN        absent││ 󰤨 Campus-Guest-WiFi-Visitors-5GHz!          WPA2   5G ▂▄▆_  55% 5180 MHz  │
+│                     ││ 󰤨 Cafe_Free                                 open 2.4G ▂▄__  34% 2437 MHz  │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││        ╭ New profile ─────────────────────╮                               │
+│                     ││        │ w  Wi-Fi                         │                               │
+│                     ││        │ e  Ethernet                      │                               │
+│                     ││        │                                  │                               │
+│                     ││        │      ⏎ choose    Esc cancel      │                               │
+│                     ││        ╰──────────────────────────────────╯                               │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
+ NEW │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
+ ⏎ choose   Esc cancel

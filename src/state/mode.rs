@@ -7,9 +7,10 @@ use tui_input::Input;
 use uuid::Uuid;
 
 use crate::action::Command;
+use crate::nm::profile::NewProfileKind;
 use crate::nm::{SecurityKind, Target};
 use crate::state::connect::ConnectFlow;
-use crate::state::form::ProfileEditor;
+use crate::state::form::{Existing, New, ProfileEditor};
 
 /// The normal browsing state. A filter may persist after its overlay closes.
 #[derive(Debug, Clone)]
@@ -102,12 +103,22 @@ impl Filter {
     }
 }
 
+/// Where [`ConfirmForget`] returns on cancel and confirm.
+#[derive(Debug)]
+enum ConfirmReturn {
+    /// A confirmation opened over the list returns to browsing.
+    Browse(Browse),
+    /// A confirmation opened from the profile editor returns to that editor on
+    /// cancel, keeping its edits; confirming closes it.
+    Editor(Box<ProfileEditor<Existing>>),
+}
+
 /// Confirmation for `x` (forget profile).
 #[derive(Debug)]
 pub struct ConfirmForget {
     target: Target,
     name: String,
-    return_to: Browse,
+    return_to: ConfirmReturn,
 }
 
 impl ConfirmForget {
@@ -116,7 +127,21 @@ impl ConfirmForget {
         Self {
             target,
             name: name.into(),
-            return_to,
+            return_to: ConfirmReturn::Browse(return_to),
+        }
+    }
+
+    /// Confirmation opened from the profile editor's delete command.
+    #[must_use]
+    pub fn from_editor(
+        target: Target,
+        name: impl Into<String>,
+        editor: ProfileEditor<Existing>,
+    ) -> Self {
+        Self {
+            target,
+            name: name.into(),
+            return_to: ConfirmReturn::Editor(Box::new(editor)),
         }
     }
 
@@ -130,15 +155,31 @@ impl ConfirmForget {
         &self.target
     }
 
+    /// The filter inherited from whatever the confirmation was opened over.
+    #[must_use]
+    pub fn filter(&self) -> Option<&str> {
+        match &self.return_to {
+            ConfirmReturn::Browse(browse) => browse.filter(),
+            ConfirmReturn::Editor(editor) => editor.filter(),
+        }
+    }
+
     #[must_use]
     pub fn cancel(self) -> Mode {
-        Mode::Browse(self.return_to)
+        match self.return_to {
+            ConfirmReturn::Browse(browse) => Mode::Browse(browse),
+            ConfirmReturn::Editor(editor) => Mode::ProfileEditor(*editor),
+        }
     }
 
     #[must_use]
     pub fn confirm(self) -> (Mode, Command) {
+        let mode = match self.return_to {
+            ConfirmReturn::Browse(browse) => Mode::Browse(browse),
+            ConfirmReturn::Editor(editor) => editor.into_mode(),
+        };
         (
-            Mode::Browse(self.return_to),
+            mode,
             Command::Forget {
                 target: self.target,
             },
@@ -434,6 +475,46 @@ impl Help {
     }
 }
 
+/// Small modal that picks the kind of a new profile.
+#[derive(Debug)]
+pub struct Chooser {
+    selected: NewProfileKind,
+    return_to: Browse,
+}
+
+impl Chooser {
+    #[must_use]
+    pub fn new(return_to: Browse) -> Self {
+        Self {
+            selected: NewProfileKind::Wifi,
+            return_to,
+        }
+    }
+
+    /// The highlighted kind.
+    #[must_use]
+    pub fn selected(&self) -> NewProfileKind {
+        self.selected
+    }
+
+    /// Move the highlight through the offered kinds.
+    pub fn move_selection(&mut self, delta: i32) {
+        self.selected = self.selected.cycle(delta);
+    }
+
+    /// Cancel the chooser and return to the list it was opened over.
+    #[must_use]
+    pub fn cancel(self) -> Mode {
+        Mode::Browse(self.return_to)
+    }
+
+    /// Open the create form for `kind`.
+    #[must_use]
+    pub fn select(self, kind: NewProfileKind) -> Mode {
+        Mode::NewProfileEditor(ProfileEditor::new_profile(kind, self.return_to))
+    }
+}
+
 /// Exactly one interaction mode is active at a time.
 ///
 /// The profile editor is the largest variant, but it is a mode in its own
@@ -446,8 +527,10 @@ pub enum Mode {
     Filter(Filter),
     Connect(ConnectFlow),
     ConfirmForget(ConfirmForget),
+    Chooser(Chooser),
     Editor(ConnectionEditor),
-    ProfileEditor(ProfileEditor),
+    ProfileEditor(ProfileEditor<Existing>),
+    NewProfileEditor(ProfileEditor<New>),
     Details(Details),
     Help(Help),
 }
@@ -464,8 +547,10 @@ impl Mode {
             Self::Connect(ConnectFlow::InFlight(_)) => "CONNECT",
             Self::Connect(ConnectFlow::Failed(_)) => "FAILED",
             Self::ConfirmForget(_) => "CONFIRM",
+            Self::Chooser(_) => "NEW",
             Self::Editor(editor) => editor.kind().label(),
             Self::ProfileEditor(_) => "EDIT",
+            Self::NewProfileEditor(_) => "NEW",
             Self::Details(_) => "DETAILS",
             Self::Help(_) => "HELP",
         }
@@ -481,6 +566,7 @@ impl Mode {
                 | Self::Connect(ConnectFlow::AgentPassword(_))
                 | Self::Editor(_)
         ) || matches!(self, Self::ProfileEditor(editor) if editor.is_editing())
+            || matches!(self, Self::NewProfileEditor(editor) if editor.is_editing())
     }
 
     /// The filter inherited from the mode underneath any overlay.
@@ -490,9 +576,11 @@ impl Mode {
             Self::Browse(browse) => browse.filter(),
             Self::Filter(_) => None,
             Self::Connect(_) => None,
-            Self::ConfirmForget(confirm) => confirm.return_to.filter(),
+            Self::ConfirmForget(confirm) => confirm.filter(),
+            Self::Chooser(chooser) => chooser.return_to.filter(),
             Self::Editor(editor) => editor.filter(),
             Self::ProfileEditor(editor) => editor.filter(),
+            Self::NewProfileEditor(editor) => editor.filter(),
             Self::Details(details) => details.return_to.filter(),
             Self::Help(help) => help.return_to.filter(),
         }

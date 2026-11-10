@@ -45,6 +45,86 @@ const IPV6: &str = "ipv6";
 const MAC_TWIN: &str = "cloned-mac-address";
 
 // ---------------------------------------------------------------------------
+// New profiles
+// ---------------------------------------------------------------------------
+
+/// The kind of profile the create flow builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewProfileKind {
+    Wifi,
+    Ethernet,
+}
+
+impl NewProfileKind {
+    /// Every kind the chooser offers, in display order.
+    pub const ALL: [Self; 2] = [Self::Wifi, Self::Ethernet];
+
+    /// The `connection.type` value for this kind.
+    #[must_use]
+    pub fn connection_type(self) -> &'static str {
+        match self {
+            Self::Wifi => WIRELESS,
+            Self::Ethernet => ETHERNET,
+        }
+    }
+
+    /// Short label used in the chooser and the form title.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wifi => "Wi-Fi",
+            Self::Ethernet => "Ethernet",
+        }
+    }
+
+    /// Cycle through [`Self::ALL`] by `delta`.
+    #[must_use]
+    pub fn cycle(self, delta: i32) -> Self {
+        let index = Self::ALL.iter().position(|kind| *kind == self).unwrap_or(0) as i32;
+        let next = (index + delta).rem_euclid(Self::ALL.len() as i32);
+        Self::ALL[next as usize]
+    }
+}
+
+/// The minimal raw settings map for a new profile of `kind`.
+///
+/// It is the "original" map and the parsed "before" model for the create
+/// editor: the form edits it and [`edit_to_map`] turns the result into the map
+/// sent with `Settings.AddConnection`. `uuid` becomes the new profile's
+/// `connection.uuid` and keys a wallet-stored password.
+#[must_use]
+pub fn new_profile_template(kind: NewProfileKind, uuid: Uuid) -> RawSettings {
+    let mut connection = HashMap::new();
+    connection.insert("id".to_owned(), owned_str(""));
+    connection.insert("uuid".to_owned(), owned_str(&uuid.to_string()));
+    connection.insert("type".to_owned(), owned_str(kind.connection_type()));
+    // Autoconnect is on, which is also NetworkManager's default.
+    connection.insert("autoconnect".to_owned(), OwnedValue::from(true));
+
+    let mut map = RawSettings::new();
+    map.insert(CONNECTION.to_owned(), connection);
+    match kind {
+        NewProfileKind::Wifi => {
+            let mut wireless = HashMap::new();
+            wireless.insert("mode".to_owned(), owned_str("infrastructure"));
+            wireless.insert("ssid".to_owned(), owned(Vec::<u8>::new()));
+            map.insert(WIRELESS.to_owned(), wireless);
+        }
+        NewProfileKind::Ethernet => {
+            map.insert(ETHERNET.to_owned(), HashMap::new());
+        }
+    }
+    map.insert(IPV4.to_owned(), auto_method());
+    map.insert(IPV6.to_owned(), auto_method());
+    map
+}
+
+/// The `ipv4`/`ipv6` section of a new profile: automatic addressing.
+fn auto_method() -> HashMap<String, OwnedValue> {
+    HashMap::from([("method".to_owned(), owned_str("auto"))])
+}
+
+// ---------------------------------------------------------------------------
 // Model
 // ---------------------------------------------------------------------------
 

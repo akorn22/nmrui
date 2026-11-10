@@ -120,6 +120,7 @@ const BROWSE_HINT_ORDER: &[&str] = &[
     "forget",
     "toggle_autoconnect",
     "edit",
+    "new_profile",
     "add_hidden",
     "toggle_wifi",
     "rescan",
@@ -136,6 +137,7 @@ const OVERLAY_HINT_ORDER: &[&str] = &["close"];
 const FORM_HINT_ORDER: &[&str] = &[
     "save",
     "close",
+    "delete",
     "edit_field",
     "next_field",
     "prev_field",
@@ -200,6 +202,13 @@ fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
         Mode::ProfileEditor(_) => {
             ordered_hints(keymap.bindings(Context::Form), FORM_HINT_ORDER, ascii)
         }
+        Mode::NewProfileEditor(_) => {
+            // Create mode has no delete, so its hint is left out.
+            let mut form = ordered_hints(keymap.bindings(Context::Form), FORM_HINT_ORDER, ascii);
+            form.retain(|hint| hint.description != "delete");
+            form
+        }
+        Mode::Chooser(_) => vec![hint(enter, "choose", 1), hint("Esc", "cancel", 0)],
         Mode::Details(_) | Mode::Help(_) => {
             ordered_hints(keymap.bindings(Context::Overlay), OVERLAY_HINT_ORDER, ascii)
         }
@@ -374,6 +383,48 @@ mod tests {
                 .iter()
                 .any(|hint| hint.description == "rescan" && hint.key == "r"),
             "{list:?}"
+        );
+    }
+
+    #[test]
+    fn delete_hint_is_present_in_edit_mode_and_absent_in_create_mode() {
+        use crate::nm::profile::parse;
+        use crate::nm::{NewProfileKind, RawSettings};
+        use crate::state::form::ProfileEditor;
+        use crate::state::mode::{Browse, Mode};
+        use crate::theme::Theme;
+        use crate::ui::Ui;
+        use uuid::Uuid;
+
+        let ui = Ui::new(Theme::new(false, false, false));
+
+        let raw = RawSettings::new();
+        let settings = parse(&raw).settings;
+        let edit = Mode::ProfileEditor(ProfileEditor::new(
+            Uuid::nil(),
+            raw,
+            settings,
+            Browse::new(),
+        ));
+        let create = Mode::NewProfileEditor(ProfileEditor::new_profile(
+            NewProfileKind::Wifi,
+            Browse::new(),
+        ));
+
+        let edit_hints = super::hints(&edit, &ui, false);
+        assert!(
+            edit_hints
+                .iter()
+                .any(|hint| hint.key == "D" && hint.description == "delete"),
+            "{edit_hints:?}"
+        );
+
+        let create_hints = super::hints(&create, &ui, false);
+        assert!(
+            !create_hints
+                .iter()
+                .any(|hint| hint.key == "D" && hint.description == "delete"),
+            "{create_hints:?}"
         );
     }
 }

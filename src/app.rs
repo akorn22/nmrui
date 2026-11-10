@@ -8,14 +8,14 @@ use crate::action::{
 };
 use crate::config::Config;
 use crate::nm::{
-    AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
-    WifiNetwork, profile,
+    AppError, Device, DeviceKind, RawSettings, SavedKind, SavedProfile, Snapshot, Target,
+    VpnProfile, WifiNetwork, profile,
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, Remember, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
-use crate::state::form::ProfileEditor;
+use crate::state::form::{Existing, New, ProfileEditor};
 use crate::state::mode::{
-    Browse, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
+    Browse, Chooser, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
 };
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
@@ -587,6 +587,10 @@ impl App {
                 Ok(()) => self.toast(format!("Saved {name}"), ToastLevel::Success, now),
                 Err(error) => self.toast(format!("Save failed: {error}"), ToastLevel::Error, now),
             },
+            Operation::AddProfile { name } => match result {
+                Ok(()) => self.toast(format!("Created {name}"), ToastLevel::Success, now),
+                Err(error) => self.toast(format!("Create failed: {error}"), ToastLevel::Error, now),
+            },
             Operation::Cancel => {
                 if let Err(error) = result {
                     self.toast(
@@ -664,9 +668,13 @@ impl App {
             Mode::ConfirmForget(confirm) => {
                 self.dispatch_confirm(confirm, action, now, &mut commands)
             }
+            Mode::Chooser(chooser) => self.dispatch_chooser(chooser, action),
             Mode::Editor(editor) => self.dispatch_editor(editor, action, now, &mut commands),
             Mode::ProfileEditor(editor) => {
                 self.dispatch_profile_editor(editor, action, now, &mut commands)
+            }
+            Mode::NewProfileEditor(editor) => {
+                self.dispatch_new_profile_editor(editor, action, now, &mut commands)
             }
             Mode::Details(details) => match action {
                 Action::Escape => details.close(),
@@ -814,6 +822,7 @@ impl App {
             Action::AddConnection => {
                 return Mode::Editor(ConnectionEditor::add_hidden_wifi(browse));
             }
+            Action::NewProfile => return Mode::Chooser(Chooser::new(browse)),
             Action::EditConnection => {
                 if let Some((uuid, _, name)) = self.selected_autoconnect_target() {
                     let editable = self.data.find_saved_uuid(uuid).is_some_and(|profile| {
@@ -1150,40 +1159,28 @@ impl App {
         }
     }
 
+    fn dispatch_chooser(&mut self, mut chooser: Chooser, action: Action) -> Mode {
+        match action {
+            Action::Move(delta) => chooser.move_selection(delta),
+            Action::Enter => {
+                let kind = chooser.selected();
+                return chooser.select(kind);
+            }
+            Action::SelectNewProfile(kind) => return chooser.select(kind),
+            Action::Escape => return chooser.cancel(),
+            _ => {}
+        }
+        Mode::Chooser(chooser)
+    }
+
     fn dispatch_profile_editor(
         &mut self,
-        mut editor: ProfileEditor,
+        mut editor: ProfileEditor<Existing>,
         action: Action,
         now: Instant,
         commands: &mut Vec<Command>,
     ) -> Mode {
-        if editor.is_editing() {
-            match action {
-                Action::Enter => editor.commit_edit(),
-                Action::Escape => editor.cancel_edit(),
-                Action::Char(character) => {
-                    editor.handle_input(InputRequest::InsertChar(character));
-                }
-                Action::Backspace => {
-                    editor.handle_input(InputRequest::DeletePrevChar);
-                }
-                Action::Delete => {
-                    editor.handle_input(InputRequest::DeleteNextChar);
-                }
-                Action::Left => {
-                    editor.handle_input(InputRequest::GoToPrevChar);
-                }
-                Action::Right => {
-                    editor.handle_input(InputRequest::GoToNextChar);
-                }
-                Action::Home => {
-                    editor.handle_input(InputRequest::GoToStart);
-                }
-                Action::End => {
-                    editor.handle_input(InputRequest::GoToEnd);
-                }
-                _ => {}
-            }
+        if apply_form_action(&mut editor, &action) {
             return Mode::ProfileEditor(editor);
         }
 
@@ -1204,13 +1201,6 @@ impl App {
                     return editor.into_mode();
                 }
             }
-            Action::NextField => editor.next_field(),
-            Action::PrevField => editor.prev_field(),
-            Action::Top => editor.top(),
-            Action::Bottom => editor.bottom(),
-            Action::EditField => editor.begin_edit(),
-            Action::ToggleField => editor.toggle(),
-            Action::CycleField(delta) => editor.cycle(delta),
             Action::SaveProfile => match editor.prepare_save() {
                 Err(_) => {}
                 Ok(save) => {
@@ -1227,9 +1217,83 @@ impl App {
                     return editor.into_mode();
                 }
             },
+            Action::DeleteProfile => {
+                let target = Target::Profile {
+                    uuid: editor.uuid(),
+                    interface: editor.interface_name().map(str::to_owned),
+                };
+                let name = editor.connection_name();
+                return Mode::ConfirmForget(ConfirmForget::from_editor(target, name, editor));
+            }
             _ => {}
         }
         Mode::ProfileEditor(editor)
+    }
+
+    fn dispatch_new_profile_editor(
+        &mut self,
+        mut editor: ProfileEditor<New>,
+        action: Action,
+        now: Instant,
+        commands: &mut Vec<Command>,
+    ) -> Mode {
+        if apply_form_action(&mut editor, &action) {
+            return Mode::NewProfileEditor(editor);
+        }
+
+        match action {
+            Action::Escape => {
+                if editor.is_dirty() {
+                    if editor.close_armed() {
+                        self.toast("New profile discarded", ToastLevel::Info, now);
+                        return editor.into_mode();
+                    }
+                    editor.arm_close();
+                    self.toast(
+                        "unsaved changes — press again to discard",
+                        ToastLevel::Warning,
+                        now,
+                    );
+                } else {
+                    return editor.into_mode();
+                }
+            }
+            Action::SaveProfile => match editor.prepare_save() {
+                Err(_) => {}
+                Ok(save) => {
+                    if let Some((_, id)) = self.duplicate_wifi_ssid(&save.map) {
+                        self.toast(
+                            format!("another saved profile, {id}, uses this SSID"),
+                            ToastLevel::Warning,
+                            now,
+                        );
+                    }
+                    let name = save.name.clone();
+                    commands.push(Command::AddProfile {
+                        map: save.map,
+                        wallet: save.wallet,
+                    });
+                    self.toast(format!("Creating {name}…"), ToastLevel::Info, now);
+                    return editor.into_mode();
+                }
+            },
+            _ => {}
+        }
+        Mode::NewProfileEditor(editor)
+    }
+
+    /// The saved Wi-Fi profile that already uses the same SSID bytes, if any.
+    fn duplicate_wifi_ssid(&self, map: &RawSettings) -> Option<(Uuid, String)> {
+        let ssid = profile::parse(map).settings.wireless?.ssid;
+        self.data
+            .saved
+            .iter()
+            .find_map(|profile| match &profile.kind {
+                SavedKind::Wifi { ssid: saved, .. } if saved.as_bytes() == ssid.as_slice() => {
+                    Some((profile.uuid, profile.id.clone()))
+                }
+                _ => None,
+            })
     }
 
     /// Match the typed SSID to a saved Wi-Fi profile so the backend updates
@@ -1626,6 +1690,38 @@ impl App {
             }
         }
     }
+}
+
+/// Apply the form actions shared by the create and edit editors: field
+/// navigation and text/secret buffer editing. Returns whether the action was
+/// handled.
+fn apply_form_action<S>(editor: &mut ProfileEditor<S>, action: &Action) -> bool {
+    if editor.is_editing() {
+        match action {
+            Action::Enter => editor.commit_edit(),
+            Action::Escape => editor.cancel_edit(),
+            Action::Char(character) => editor.handle_input(InputRequest::InsertChar(*character)),
+            Action::Backspace => editor.handle_input(InputRequest::DeletePrevChar),
+            Action::Delete => editor.handle_input(InputRequest::DeleteNextChar),
+            Action::Left => editor.handle_input(InputRequest::GoToPrevChar),
+            Action::Right => editor.handle_input(InputRequest::GoToNextChar),
+            Action::Home => editor.handle_input(InputRequest::GoToStart),
+            Action::End => editor.handle_input(InputRequest::GoToEnd),
+            _ => {}
+        }
+        return true;
+    }
+    match action {
+        Action::NextField => editor.next_field(),
+        Action::PrevField => editor.prev_field(),
+        Action::Top => editor.top(),
+        Action::Bottom => editor.bottom(),
+        Action::EditField => editor.begin_edit(),
+        Action::ToggleField => editor.toggle(),
+        Action::CycleField(delta) => editor.cycle(*delta),
+        _ => return false,
+    }
+    true
 }
 
 /// Whether a NetworkManager secret request belongs to an activation target.

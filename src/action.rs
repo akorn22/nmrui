@@ -3,7 +3,7 @@
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::nm::{AppError, Snapshot, Target};
+use crate::nm::{AppError, NewProfileKind, Snapshot, Target};
 use crate::state::connect::AttemptId;
 
 /// A semantic UI action produced by the keymap or mouse handling.
@@ -21,6 +21,12 @@ pub enum Action {
     Forget,
     AddConnection,
     EditConnection,
+    /// Open the chooser for a new Wi-Fi or Ethernet profile.
+    NewProfile,
+    /// Pick a new-profile kind from the chooser.
+    SelectNewProfile(NewProfileKind),
+    /// Delete the profile being edited.
+    DeleteProfile,
     CycleSecurity(i32),
     NextField,
     PrevField,
@@ -34,7 +40,10 @@ pub enum Action {
     Rescan,
     Filter,
     Details,
-    Resize { width: u16, height: u16 },
+    Resize {
+        width: u16,
+        height: u16,
+    },
     Help,
     Quit,
     Escape,
@@ -183,6 +192,12 @@ pub enum Command {
         /// The wallet change to apply after a successful update.
         wallet: WalletChange,
     },
+    /// Create a new saved profile from the map produced by the editor.
+    AddProfile {
+        map: crate::nm::RawSettings,
+        /// The wallet change to apply after a successful create.
+        wallet: WalletChange,
+    },
     /// Answer a pending NetworkManager secret request.
     AnswerSecret {
         request: SecretRequestId,
@@ -210,6 +225,7 @@ pub enum Operation {
     Forget,
     Rename,
     UpdateProfile { name: String },
+    AddProfile { name: String },
     ToggleWifi,
     ToggleAutoconnect,
     Cancel,

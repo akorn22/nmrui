@@ -11,9 +11,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::keymap::Context;
-use crate::nm::SecurityKind;
+use crate::nm::{NewProfileKind, SecurityKind};
 use crate::state::connect::{ConnectFlow, Remember};
-use crate::state::mode::{ConnectionEditor, Details, Mode};
+use crate::state::mode::{Chooser, ConnectionEditor, Details, Mode};
 use crate::theme::Theme;
 use crate::ui::Ui;
 
@@ -66,8 +66,10 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
             draw_failed(frame, ui, area, flow.target().label(), flow.error());
         }
         Mode::ConfirmForget(confirm) => draw_confirm(frame, ui, area, confirm.name()),
+        Mode::Chooser(chooser) => draw_chooser(frame, ui, area, chooser),
         Mode::Editor(editor) => draw_editor(frame, ui, area, editor),
         Mode::ProfileEditor(editor) => crate::ui::form::draw(frame, ui, area, editor),
+        Mode::NewProfileEditor(editor) => crate::ui::form::draw(frame, ui, area, editor),
         Mode::Details(details) => draw_details(frame, ui, area, details),
         Mode::Help(_) => draw_help(frame, ui, area),
     }
@@ -449,6 +451,66 @@ fn draw_confirm(frame: &mut Frame, ui: &Ui, area: Rect, name: &str) {
             .alignment(Alignment::Center)
             .style(Style::default().bg(theme.surface())),
         inner,
+    );
+}
+
+fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
+    let theme = &ui.theme;
+    let title = " New profile ".to_owned();
+    let bindings = ui.keymap().bindings(Context::Chooser);
+    let options = NewProfileKind::ALL.map(|kind| {
+        let command = match kind {
+            NewProfileKind::Wifi => "wifi",
+            NewProfileKind::Ethernet => "ethernet",
+        };
+        let key = bindings
+            .first_chord(command)
+            .map_or_else(String::new, |chord| chord.label(theme.ascii));
+        (kind, key)
+    });
+    let footer = key_footer(
+        ui,
+        Context::Chooser,
+        &[("confirm", "choose"), ("cancel", "cancel")],
+    );
+    let content_width = options
+        .iter()
+        .map(|(kind, key)| text_width(&format!(" {key}  {}", kind.label())))
+        .chain([text_width(&title), text_width(&footer)])
+        .max()
+        .unwrap_or(0);
+
+    let rect = modal_rect(area, content_width, content_height(2, true));
+    let block = modal_block(title, theme.cyan(), theme);
+    let inner = block.inner(rect);
+    draw_shadow_and_clear(frame, rect, theme);
+    frame.render_widget(block, rect);
+    if inner.height < 4 {
+        return;
+    }
+
+    let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+    for (index, (kind, key)) in options.iter().enumerate() {
+        let selected = *kind == chooser.selected();
+        let row_style = if selected {
+            Style::default().bg(theme.selection())
+        } else {
+            Style::default()
+        };
+        let line = Line::from(vec![
+            Span::raw(" "),
+            Span::styled(format!("{key}  "), Style::default().fg(theme.yellow())),
+            Span::styled(kind.label(), Style::default().fg(theme.fg())),
+        ]);
+        frame.render_widget(Paragraph::new(line).style(row_style), rows[index]);
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            footer,
+            Style::default().fg(theme.muted()),
+        )))
+        .alignment(Alignment::Center),
+        rows[3],
     );
 }
 
@@ -860,6 +922,7 @@ mod tests {
     };
     use crate::theme::Theme;
     use crate::ui::Ui;
+    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn modal_rect_adds_a_border_and_padding_around_the_content() {
@@ -971,9 +1034,21 @@ mod tests {
             .draw(|frame| draw_help(frame, &ui, frame.area()))
             .expect("draw frame");
 
-        // The help modal's widest row is `r rescan (cooldown-aware)`.
-        let content_width = 1 + 18 + "rescan (cooldown-aware)".len() as u16;
-        let rect = modal_rect(area, content_width, content_height(17, false));
+        // Measure the modal the same way `draw_help` does.
+        let rows = ui.keymap().browse().help_rows(false);
+        let key_width = 18usize;
+        let description_width = rows
+            .iter()
+            .map(|(_, description)| UnicodeWidthStr::width(*description))
+            .max()
+            .unwrap_or(0);
+        let content_width =
+            text_width(" Keybindings ").max((1 + key_width + description_width) as u16);
+        let rect = modal_rect(
+            area,
+            content_width,
+            content_height(rows.len() as u16, false),
+        );
         let buffer = terminal.backend().buffer();
         let last_inside = rect.x + rect.width - 2;
         for y in rect.y + 1..rect.y + rect.height - 1 {

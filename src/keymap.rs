@@ -15,6 +15,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::action::Action;
+use crate::nm::NewProfileKind;
 use crate::state::connect::ConnectFlow;
 use crate::state::mode::Mode;
 
@@ -150,6 +151,7 @@ pub enum Context {
     Failed,
     Overlay,
     InFlight,
+    Chooser,
     Editor,
     Form,
     AgentPrompt,
@@ -157,12 +159,13 @@ pub enum Context {
 
 impl Context {
     /// All contexts, in conflict-resolution order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Browse,
         Self::Confirm,
         Self::Failed,
         Self::Overlay,
         Self::InFlight,
+        Self::Chooser,
         Self::Editor,
         Self::Form,
         Self::AgentPrompt,
@@ -177,6 +180,7 @@ impl Context {
             Self::Failed => "failed",
             Self::Overlay => "overlay",
             Self::InFlight => "in_flight",
+            Self::Chooser => "chooser",
             Self::Editor => "editor",
             Self::Form => "form",
             Self::AgentPrompt => "agent_prompt",
@@ -198,6 +202,7 @@ impl Context {
             Self::Failed => &FAILED_COMMANDS,
             Self::Overlay => &OVERLAY_COMMANDS,
             Self::InFlight => &IN_FLIGHT_COMMANDS,
+            Self::Chooser => &CHOOSER_COMMANDS,
             Self::Editor => &EDITOR_COMMANDS,
             Self::Form => &FORM_COMMANDS,
             Self::AgentPrompt => &AGENT_PROMPT_COMMANDS,
@@ -211,9 +216,10 @@ impl Context {
             Self::Failed => 2,
             Self::Overlay => 3,
             Self::InFlight => 4,
-            Self::Editor => 5,
-            Self::Form => 6,
-            Self::AgentPrompt => 7,
+            Self::Chooser => 5,
+            Self::Editor => 6,
+            Self::Form => 7,
+            Self::AgentPrompt => 8,
         }
     }
 }
@@ -244,7 +250,7 @@ pub struct CommandSpec {
     pub default_chords: &'static [&'static str],
 }
 
-static BROWSE_COMMANDS: [CommandSpec; 26] = [
+static BROWSE_COMMANDS: [CommandSpec; 27] = [
     CommandSpec {
         name: "move_down",
         action: Action::Move(1),
@@ -340,21 +346,21 @@ static BROWSE_COMMANDS: [CommandSpec; 26] = [
         name: "connect",
         action: Action::Enter,
         help: Some("connect / activate"),
-        hint: Some(hint("connect", 10)),
+        hint: Some(hint("connect", 11)),
         default_chords: &["Enter"],
     },
     CommandSpec {
         name: "disconnect",
         action: Action::Disconnect,
         help: Some("disconnect"),
-        hint: Some(hint("disconnect", 9)),
+        hint: Some(hint("disconnect", 10)),
         default_chords: &["d"],
     },
     CommandSpec {
         name: "forget",
         action: Action::Forget,
         help: Some("forget saved profile"),
-        hint: Some(hint("forget", 6)),
+        hint: Some(hint("forget", 7)),
         default_chords: &["x"],
     },
     CommandSpec {
@@ -382,8 +388,15 @@ static BROWSE_COMMANDS: [CommandSpec; 26] = [
         name: "edit",
         action: Action::EditConnection,
         help: Some("edit saved profile"),
-        hint: Some(hint("edit", 5)),
+        hint: Some(hint("edit", 6)),
         default_chords: &["R"],
+    },
+    CommandSpec {
+        name: "new_profile",
+        action: Action::NewProfile,
+        help: Some("new Wi-Fi or Ethernet profile"),
+        hint: Some(hint("new", 5)),
+        default_chords: &["n"],
     },
     CommandSpec {
         name: "rescan",
@@ -396,21 +409,21 @@ static BROWSE_COMMANDS: [CommandSpec; 26] = [
         name: "filter",
         action: Action::Filter,
         help: Some("filter current list"),
-        hint: Some(hint("filter", 8)),
+        hint: Some(hint("filter", 9)),
         default_chords: &["/"],
     },
     CommandSpec {
         name: "details",
         action: Action::Details,
         help: Some("details"),
-        hint: Some(hint("details", 7)),
+        hint: Some(hint("details", 8)),
         default_chords: &["e"],
     },
     CommandSpec {
         name: "help",
         action: Action::Help,
         help: Some("toggle this help"),
-        hint: Some(hint("help", 11)),
+        hint: Some(hint("help", 12)),
         default_chords: &["?"],
     },
     CommandSpec {
@@ -479,6 +492,51 @@ static IN_FLIGHT_COMMANDS: [CommandSpec; 1] = [CommandSpec {
     default_chords: &["Esc"],
 }];
 
+static CHOOSER_COMMANDS: [CommandSpec; 6] = [
+    CommandSpec {
+        name: "move_down",
+        action: Action::Move(1),
+        help: None,
+        hint: None,
+        default_chords: &["j", "Down"],
+    },
+    CommandSpec {
+        name: "move_up",
+        action: Action::Move(-1),
+        help: None,
+        hint: None,
+        default_chords: &["k", "Up"],
+    },
+    CommandSpec {
+        name: "wifi",
+        action: Action::SelectNewProfile(NewProfileKind::Wifi),
+        help: None,
+        hint: None,
+        default_chords: &["w"],
+    },
+    CommandSpec {
+        name: "ethernet",
+        action: Action::SelectNewProfile(NewProfileKind::Ethernet),
+        help: None,
+        hint: None,
+        default_chords: &["e"],
+    },
+    CommandSpec {
+        name: "confirm",
+        action: Action::Enter,
+        help: None,
+        hint: None,
+        default_chords: &["Enter"],
+    },
+    CommandSpec {
+        name: "cancel",
+        action: Action::Escape,
+        help: None,
+        hint: None,
+        default_chords: &["Esc", "q"],
+    },
+];
+
 static EDITOR_COMMANDS: [CommandSpec; 2] = [
     CommandSpec {
         name: "cycle_security_next",
@@ -496,47 +554,47 @@ static EDITOR_COMMANDS: [CommandSpec; 2] = [
     },
 ];
 
-static FORM_COMMANDS: [CommandSpec; 10] = [
+static FORM_COMMANDS: [CommandSpec; 11] = [
     CommandSpec {
         name: "next_field",
         action: Action::NextField,
         help: Some("next / previous field"),
-        hint: Some(hint("next field", 8)),
+        hint: Some(hint("next field", 7)),
         default_chords: &["j", "Down", "Tab"],
     },
     CommandSpec {
         name: "prev_field",
         action: Action::PrevField,
         help: Some("previous field"),
-        hint: Some(hint("previous field", 7)),
+        hint: Some(hint("previous field", 6)),
         default_chords: &["k", "Up", "shift+tab"],
     },
     CommandSpec {
         name: "edit_field",
         action: Action::EditField,
         help: Some("edit text field"),
-        hint: Some(hint("edit", 6)),
+        hint: Some(hint("edit", 5)),
         default_chords: &["Enter", "i"],
     },
     CommandSpec {
         name: "toggle",
         action: Action::ToggleField,
         help: Some("toggle / cycle field"),
-        hint: Some(hint("toggle", 5)),
+        hint: Some(hint("toggle", 4)),
         default_chords: &["Space"],
     },
     CommandSpec {
         name: "cycle_next",
         action: Action::CycleField(1),
         help: Some("next / previous choice"),
-        hint: Some(hint("next choice", 4)),
+        hint: Some(hint("next choice", 3)),
         default_chords: &["l", "Right"],
     },
     CommandSpec {
         name: "cycle_prev",
         action: Action::CycleField(-1),
         help: Some("previous choice"),
-        hint: Some(hint("previous choice", 3)),
+        hint: Some(hint("previous choice", 2)),
         default_chords: &["h", "Left"],
     },
     CommandSpec {
@@ -545,6 +603,13 @@ static FORM_COMMANDS: [CommandSpec; 10] = [
         help: Some("save profile"),
         hint: Some(hint("save", 10)),
         default_chords: &["ctrl+s", "w"],
+    },
+    CommandSpec {
+        name: "delete",
+        action: Action::DeleteProfile,
+        help: Some("delete profile"),
+        hint: Some(hint("delete", 8)),
+        default_chords: &["D"],
     },
     CommandSpec {
         name: "close",
@@ -557,14 +622,14 @@ static FORM_COMMANDS: [CommandSpec; 10] = [
         name: "top",
         action: Action::Top,
         help: Some("first field"),
-        hint: Some(hint("top", 2)),
+        hint: Some(hint("top", 1)),
         default_chords: &["g"],
     },
     CommandSpec {
         name: "bottom",
         action: Action::Bottom,
         help: Some("last field"),
-        hint: Some(hint("bottom", 1)),
+        hint: Some(hint("bottom", 0)),
         default_chords: &["G"],
     },
 ];
@@ -594,7 +659,7 @@ struct HelpRowSpec {
     layout: RowLayout,
 }
 
-static BROWSE_HELP_ROWS: [HelpRowSpec; 17] = [
+static BROWSE_HELP_ROWS: [HelpRowSpec; 18] = [
     HelpRowSpec {
         commands: &["move_down", "move_up"],
         layout: RowLayout::Parallel,
@@ -636,6 +701,10 @@ static BROWSE_HELP_ROWS: [HelpRowSpec; 17] = [
         layout: RowLayout::All,
     },
     HelpRowSpec {
+        commands: &["new_profile"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
         commands: &["add_hidden"],
         layout: RowLayout::All,
     },
@@ -665,7 +734,7 @@ static BROWSE_HELP_ROWS: [HelpRowSpec; 17] = [
     },
 ];
 
-static FORM_HELP_ROWS: [HelpRowSpec; 7] = [
+static FORM_HELP_ROWS: [HelpRowSpec; 8] = [
     HelpRowSpec {
         commands: &["next_field", "prev_field"],
         layout: RowLayout::Parallel,
@@ -684,6 +753,10 @@ static FORM_HELP_ROWS: [HelpRowSpec; 7] = [
     },
     HelpRowSpec {
         commands: &["save"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
+        commands: &["delete"],
         layout: RowLayout::All,
     },
     HelpRowSpec {
@@ -1097,6 +1170,19 @@ pub fn map_key(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Action> {
                 keymap.bindings(Context::Form).lookup(key)
             }
         }
+        Mode::NewProfileEditor(editor) => {
+            if editor.is_editing() {
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && let Some(action) = keymap.bindings(Context::Form).lookup(key)
+                {
+                    return Some(action);
+                }
+                map_input(key)
+            } else {
+                keymap.bindings(Context::Form).lookup(key)
+            }
+        }
+        Mode::Chooser(_) => keymap.bindings(Context::Chooser).lookup(key),
         Mode::Details(_) | Mode::Help(_) => keymap.bindings(Context::Overlay).lookup(key),
     }
 }
@@ -1128,8 +1214,10 @@ mod tests {
     use crate::action::SecretRequestId;
     use crate::nm::{AppError, Target};
     use crate::state::connect::{AttemptId, Flow, Remember, RetryPlan};
-    use crate::state::form::ProfileEditor;
-    use crate::state::mode::{Browse, ConfirmForget, ConnectionEditor, Details, Filter, Help};
+    use crate::state::form::{Existing, ProfileEditor};
+    use crate::state::mode::{
+        Browse, Chooser, ConfirmForget, ConnectionEditor, Details, Filter, Help,
+    };
     use uuid::Uuid;
 
     fn press(code: KeyCode) -> KeyEvent {
@@ -1319,7 +1407,7 @@ mod tests {
                     old_map_input(key)
                 }
             }
-            Mode::ProfileEditor(_) => None,
+            Mode::ProfileEditor(_) | Mode::NewProfileEditor(_) | Mode::Chooser(_) => None,
             Mode::Details(_) => match key.code {
                 KeyCode::Esc | KeyCode::Char('e') | KeyCode::Char('q') => Some(Action::Escape),
                 _ => None,
@@ -1383,7 +1471,8 @@ mod tests {
         let keymap = Keymap::default();
         // The overlay context merges the details and help close keys, so these
         // two pairs are the only intentional differences. The agent prompt also
-        // binds Tab to the remember toggle, which the old matcher ignored.
+        // binds Tab to the remember toggle, which the old matcher ignored, and
+        // the browse context gained `n` for a new profile.
         let overlay_differences = [("details", "?"), ("help", "e")];
         for (mode_name, mode) in modes() {
             for (key_name, event) in keys() {
@@ -1393,6 +1482,8 @@ mod tests {
                     assert_eq!(new, Some(Action::Escape), "{mode_name} {key_name}");
                 } else if (mode_name, key_name) == ("agent_password", "Tab") {
                     assert_eq!(new, Some(Action::ToggleRemember), "{mode_name} {key_name}");
+                } else if (mode_name, key_name) == ("browse", "n") {
+                    assert_eq!(new, Some(Action::NewProfile), "{mode_name} {key_name}");
                 } else {
                     assert_eq!(old, new, "mode {mode_name}, key {key_name}");
                 }
@@ -1441,7 +1532,7 @@ mod tests {
         );
     }
 
-    fn profile_editor() -> ProfileEditor {
+    fn profile_editor() -> ProfileEditor<Existing> {
         let raw = crate::nm::RawSettings::new();
         let settings = crate::nm::profile::parse(&raw).settings;
         ProfileEditor::new(Uuid::nil(), raw, settings, Browse::new())
@@ -1615,6 +1706,56 @@ mod tests {
         let keymap = Keymap::default();
         let alt_j = press_with(KeyCode::Char('j'), KeyModifiers::ALT);
         assert_eq!(map_key(&alt_j, &Mode::Browse(Browse::new()), &keymap), None);
+    }
+
+    #[test]
+    fn new_profile_key_opens_the_chooser() {
+        let keymap = Keymap::default();
+        let browse = Mode::Browse(Browse::new());
+        assert_eq!(
+            map_key(&press(KeyCode::Char('n')), &browse, &keymap),
+            Some(Action::NewProfile)
+        );
+    }
+
+    #[test]
+    fn chooser_context_picks_a_kind() {
+        let keymap = Keymap::default();
+        let chooser = Mode::Chooser(Chooser::new(Browse::new()));
+        assert_eq!(
+            map_key(&press(KeyCode::Char('w')), &chooser, &keymap),
+            Some(Action::SelectNewProfile(NewProfileKind::Wifi))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('e')), &chooser, &keymap),
+            Some(Action::SelectNewProfile(NewProfileKind::Ethernet))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('j')), &chooser, &keymap),
+            Some(Action::Move(1))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('k')), &chooser, &keymap),
+            Some(Action::Move(-1))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Enter), &chooser, &keymap),
+            Some(Action::Enter)
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Esc), &chooser, &keymap),
+            Some(Action::Escape)
+        );
+    }
+
+    #[test]
+    fn delete_key_is_bound_in_the_form() {
+        let keymap = Keymap::default();
+        let form = keymap.bindings(Context::Form);
+        assert_eq!(
+            form.chords("delete"),
+            Some(&[Chord::parse("D").unwrap()][..])
+        );
     }
 
     #[test]

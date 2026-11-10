@@ -17,8 +17,8 @@ use uuid::Uuid;
 
 use crate::action::{Secret, WalletChange};
 use crate::nm::profile::{
-    self, Band, IpAddress, IpMethod, IpRoute, IpSettings, MacSetting, ProfileSettings, PskStorage,
-    RawSettings, SecurityEdit, SecurityMode, ValidProfile,
+    self, Band, IpAddress, IpMethod, IpRoute, IpSettings, MacSetting, NewProfileKind,
+    ProfileSettings, PskStorage, RawSettings, SecurityEdit, SecurityMode, ValidProfile,
 };
 use crate::state::connect::SecretInput;
 use crate::state::mode::{Browse, Mode};
@@ -820,6 +820,22 @@ impl Form<Navigate> {
         }
     }
 
+    /// Select a choice and make it the form's initial value too, so an
+    /// untouched form is not considered changed. Used for the create form's
+    /// security defaults, which are not in the template.
+    pub fn set_choice_initial(&mut self, key: FieldKey, index: usize) {
+        if let Some(field) = self.fields.iter_mut().find(|field| field.key == key) {
+            let len = match &field.kind {
+                FieldKind::Choice(choices) => choices.len(),
+                _ => return,
+            };
+            if index < len {
+                field.initial = FieldValue::Choice(index);
+                field.value = FieldValue::Choice(index);
+            }
+        }
+    }
+
     /// Build the security edit from the form, when the section is editable.
     ///
     /// Returns `None` for profiles whose `key-mgmt` is not modelled (the
@@ -1401,19 +1417,44 @@ fn wallet_change(before: &ProfileSettings, edit: Option<&SecurityEdit>) -> Walle
     WalletChange::None
 }
 
-/// The saved-profile editor: the original map, the parsed "before" model and
-/// the active form.
+/// Marker for an editor over a profile that already exists in NetworkManager.
+///
+/// It keeps the UUID and the map `GetSettings` returned, which is the base of
+/// the map written back with `Update`.
 #[derive(Debug)]
-pub struct ProfileEditor {
+pub struct Existing {
     uuid: Uuid,
     original: RawSettings,
+}
+
+/// Marker for an editor that creates a new profile.
+///
+/// It keeps the template map (the base of the map sent to `AddConnection`), the
+/// kind chosen in the picker and its fresh UUID.
+#[derive(Debug)]
+pub struct New {
+    kind: NewProfileKind,
+    template: RawSettings,
+    uuid: Uuid,
+}
+
+/// The saved-profile editor: the base map, the parsed "before" model and the
+/// active form.
+///
+/// The `S` typestate separates editing an existing profile ([`Existing`]) from
+/// creating one ([`New`]). Only `Existing` can delete, and only `New` is
+/// written with `AddConnection`, so "delete a profile that does not exist yet"
+/// and "update a profile that has no UUID" are unrepresentable.
+#[derive(Debug)]
+pub struct ProfileEditor<S> {
+    state: S,
     before: ProfileSettings,
     form: FormState,
     return_to: Browse,
     close_armed: bool,
 }
 
-impl ProfileEditor {
+impl ProfileEditor<Existing> {
     #[must_use]
     pub fn new(
         uuid: Uuid,
@@ -1423,8 +1464,7 @@ impl ProfileEditor {
     ) -> Self {
         let form = FormState::Navigate(Form::from_profile(&before, &original));
         Self {
-            uuid,
-            original,
+            state: Existing { uuid, original },
             before,
             form,
             return_to,
@@ -1434,14 +1474,121 @@ impl ProfileEditor {
 
     #[must_use]
     pub fn uuid(&self) -> Uuid {
-        self.uuid
+        self.state.uuid
     }
 
     #[must_use]
     pub fn original(&self) -> &RawSettings {
-        &self.original
+        &self.state.original
     }
 
+    /// Build, validate and turn the form into the map to write over the
+    /// original.
+    ///
+    /// On failure the errors are attached to their fields and the cursor is
+    /// moved to the first one; the caller stays in the editor.
+    pub fn prepare_save(&mut self) -> Result<PreparedSave, SaveError> {
+        let uuid = self.state.uuid;
+        let original = self.state.original.clone();
+        self.finish_save(&original, uuid, |_| {})
+    }
+}
+
+impl ProfileEditor<New> {
+    /// Start the create form for `kind`, prefilled with the template.
+    #[must_use]
+    pub fn new_profile(kind: NewProfileKind, return_to: Browse) -> Self {
+        let uuid = Uuid::new_v4();
+        let template = profile::new_profile_template(kind, uuid);
+        let before = profile::parse(&template).settings;
+        let mut form = Form::from_profile(&before, &template);
+        // A new Wi-Fi profile defaults to WPA2 with system storage; the
+        // template itself is open, so these are the form's initial values.
+        form.set_choice_initial(FieldKey::SecurityKeyMgmt, 1);
+        form.set_choice_initial(FieldKey::SecurityStorage, 0);
+        Self {
+            state: New {
+                kind,
+                template,
+                uuid,
+            },
+            before,
+            form: FormState::Navigate(form),
+            return_to,
+            close_armed: false,
+        }
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> NewProfileKind {
+        self.state.kind
+    }
+
+    /// Build, validate and turn the form into the map to create.
+    ///
+    /// An empty name falls back to the Wi-Fi SSID; anything else is a field
+    /// error, reported the same way as in edit mode.
+    pub fn prepare_save(&mut self) -> Result<PreparedSave, SaveError> {
+        let uuid = self.state.uuid;
+        let template = self.state.template.clone();
+        self.finish_save(&template, uuid, |settings| {
+            if settings.connection.id.trim().is_empty()
+                && let Some(wireless) = &settings.wireless
+                && !wireless.ssid.is_empty()
+            {
+                settings.connection.id = String::from_utf8_lossy(&wireless.ssid).into_owned();
+            }
+        })
+    }
+}
+
+/// Per-state presentation the shared form renderer needs.
+///
+/// The [`Existing`] and [`New`] states differ only in the modal title and in
+/// whether an open password buffer shows an "unchanged" hint.
+pub trait EditorStyle {
+    /// Modal title, given the connection name currently in the form.
+    fn title(&self, connection_name: &str) -> String;
+
+    /// Placeholder shown while a secret buffer is open.
+    fn secret_hint(&self) -> &'static str;
+}
+
+impl EditorStyle for Existing {
+    fn title(&self, connection_name: &str) -> String {
+        format!(" Profile · {connection_name} ")
+    }
+
+    fn secret_hint(&self) -> &'static str {
+        "unchanged"
+    }
+}
+
+impl EditorStyle for New {
+    fn title(&self, _connection_name: &str) -> String {
+        format!(" New {} profile ", self.kind.label())
+    }
+
+    fn secret_hint(&self) -> &'static str {
+        ""
+    }
+}
+
+impl<S: EditorStyle> ProfileEditor<S> {
+    /// Modal title for the form.
+    #[must_use]
+    pub fn title(&self) -> String {
+        self.state.title(&self.connection_name())
+    }
+
+    /// Placeholder for an open secret buffer.
+    #[must_use]
+    pub fn secret_hint(&self) -> &'static str {
+        self.state.secret_hint()
+    }
+}
+
+impl<S> ProfileEditor<S> {
     #[must_use]
     pub fn form(&self) -> &FormState {
         &self.form
@@ -1455,6 +1602,20 @@ impl ProfileEditor {
     #[must_use]
     pub fn filter(&self) -> Option<&str> {
         self.return_to.filter()
+    }
+
+    /// The profile's `connection.interface-name`, when it has one.
+    #[must_use]
+    pub fn interface_name(&self) -> Option<&str> {
+        self.before.connection.interface_name.as_deref()
+    }
+
+    /// The connection name currently in the form.
+    #[must_use]
+    pub fn connection_name(&self) -> String {
+        self.form
+            .field(FieldKey::ConnectionId)
+            .map_or_else(|| self.before.connection.id.clone(), Field::value)
     }
 
     #[must_use]
@@ -1546,19 +1707,28 @@ impl ProfileEditor {
         self.form.cycle(delta);
     }
 
-    /// Build, validate and turn the form into the map to write.
-    ///
-    /// On failure the errors are attached to their fields and the cursor is
-    /// moved to the first one; the caller stays in the editor.
-    pub fn prepare_save(&mut self) -> Result<PreparedSave, SaveError> {
+    #[must_use]
+    pub fn into_mode(self) -> Mode {
+        Mode::Browse(self.return_to)
+    }
+
+    /// Shared tail of both save paths: build the settings, let `adjust` tweak
+    /// them, validate and compute the map.
+    fn finish_save(
+        &mut self,
+        original: &RawSettings,
+        uuid: Uuid,
+        adjust: impl FnOnce(&mut ProfileSettings),
+    ) -> Result<PreparedSave, SaveError> {
         self.disarm_close();
-        let settings = match self.form.settings(&self.before) {
+        let mut settings = match self.form.settings(&self.before) {
             Ok(settings) => settings,
             Err(errors) => {
                 self.form.set_errors(&errors);
                 return Err(SaveError);
             }
         };
+        adjust(&mut settings);
         let security = self.form.security_edit();
         let valid: ValidProfile =
             match profile::validate(&self.before, &settings, security.as_ref()) {
@@ -1575,19 +1745,14 @@ impl ProfileEditor {
                     return Err(SaveError);
                 }
             };
-        let map = profile::edit_to_map(&self.original, &self.before, &valid);
+        let map = profile::edit_to_map(original, &self.before, &valid);
         let wallet = wallet_change(&self.before, security.as_ref());
         Ok(PreparedSave {
-            uuid: self.uuid,
+            uuid,
             map,
             name: valid.settings().connection.id.clone(),
             wallet,
         })
-    }
-
-    #[must_use]
-    pub fn into_mode(self) -> Mode {
-        Mode::Browse(self.return_to)
     }
 }
 

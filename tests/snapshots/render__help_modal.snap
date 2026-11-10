@@ -6,26 +6,26 @@ expression: "render(&app, WIDTH, HEIGHT, false)"
 ╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────────────────────────╮
 │ 󰤨 wlan0    connected││ 󰤨 home-5G                                   WPA2   5G ▂▄▆█  92% 5180 MHz 󰄬│
 │ 󰈀 eth0  disconnected││ 󰤨 office                                    WPA3 2.4G ▂▄▆_  70% 2437 MHz 󰉉│
-│── Radios ───────────││ 󰤨 ╭ Keybindings ──────────────────────────────╮X   5G ▂▄▆█  80% 5180 MHz  │
-│ 󰤨 Wi-Fi           on││ 󰤨 │ j / k, ↓ / ↑      move selection          │2 2.4G ▂▄▆_  61% 2437 MHz  │
-│ 󰢾 WWAN        absent││ 󰤨 │ g / G             top / bottom            │2   5G ▂▄▆_  55% 5180 MHz  │
-│                     ││ 󰤨 │ Ctrl-d / Ctrl-u   half page down / up     │n 2.4G ▂▄__  34% 2437 MHz  │
-│                     ││   │ Tab / Shift-Tab   switch pane             │                           │
-│                     ││   │ h / l, 1–4        switch tab              │                           │
-│                     ││   │ ⏎                 connect / activate      │                           │
-│                     ││   │ d                 disconnect              │                           │
-│                     ││   │ x                 forget saved profile    │                           │
-│                     ││   │ a                 toggle autoconnect      │                           │
-│                     ││   │ R                 edit saved profile      │                           │
-│                     ││   │ H                 add hidden Wi-Fi        │                           │
-│                     ││   │ w                 toggle Wi-Fi radio      │                           │
-│                     ││   │ r                 rescan (cooldown-aware) │                           │
-│                     ││   │ /                 filter current list     │                           │
-│                     ││   │ e                 details                 │                           │
-│                     ││   │ ?                 toggle this help        │                           │
-│                     ││   │ q                 quit                    │                           │
-│                     ││   ╰───────────────────────────────────────────╯                           │
-│                     ││                                                                           │
+│── Radios ───────────││╭ Keybindings ────────────────────────────────────╮ 5G ▂▄▆█  80% 5180 MHz  │
+│ 󰤨 Wi-Fi           on│││ j / k, ↓ / ↑      move selection                │.4G ▂▄▆_  61% 2437 MHz  │
+│ 󰢾 WWAN        absent│││ g / G             top / bottom                  │ 5G ▂▄▆_  55% 5180 MHz  │
+│                     │││ Ctrl-d / Ctrl-u   half page down / up           │.4G ▂▄__  34% 2437 MHz  │
+│                     │││ Tab / Shift-Tab   switch pane                   │                        │
+│                     │││ h / l, 1–4        switch tab                    │                        │
+│                     │││ ⏎                 connect / activate            │                        │
+│                     │││ d                 disconnect                    │                        │
+│                     │││ x                 forget saved profile          │                        │
+│                     │││ a                 toggle autoconnect            │                        │
+│                     │││ R                 edit saved profile            │                        │
+│                     │││ n                 new Wi-Fi or Ethernet profile │                        │
+│                     │││ H                 add hidden Wi-Fi              │                        │
+│                     │││ w                 toggle Wi-Fi radio            │                        │
+│                     │││ r                 rescan (cooldown-aware)       │                        │
+│                     │││ /                 filter current list           │                        │
+│                     │││ e                 details                       │                        │
+│                     │││ ?                 toggle this help              │                        │
+│                     │││ q                 quit                          │                        │
+│                     ││╰─────────────────────────────────────────────────╯                        │
 │                     ││                                                                           │
 ╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
  HELP │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet

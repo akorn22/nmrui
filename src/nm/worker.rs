@@ -241,6 +241,38 @@ async fn handle_command<B: NetworkBackend>(
                 refresh(backend, event_tx).await;
             }
         }
+        Command::AddProfile { map, wallet } => {
+            let parsed = crate::nm::profile::parse(&map).settings;
+            let name = parsed.connection.id.clone();
+            let uuid = parsed.connection.uuid;
+            let result = backend.add_profile(map).await;
+            let ok = result.is_ok();
+            send(
+                event_tx,
+                BackendEvent::OperationResult {
+                    operation: Operation::AddProfile { name: name.clone() },
+                    result,
+                },
+            )
+            .await;
+            if ok {
+                // A wallet password is stored under the template's UUID, which
+                // is the new profile's `connection.uuid`.
+                if let WalletChange::Store(psk) = wallet
+                    && let Err(error) = store.store_psk(uuid, &name, &psk).await
+                {
+                    send(
+                        event_tx,
+                        BackendEvent::WalletProblem {
+                            message: format!("could not save password to wallet: {error}"),
+                            unavailable: false,
+                        },
+                    )
+                    .await;
+                }
+                refresh(backend, event_tx).await;
+            }
+        }
         Command::Forget { target } => {
             let result = backend.forget(&target).await;
             let ok = result.is_ok();
