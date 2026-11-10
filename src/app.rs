@@ -13,7 +13,7 @@ use crate::nm::{
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, Remember, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
-use crate::state::form::{Existing, New, ProfileEditor};
+use crate::state::form::{Existing, FieldKey, New, ProfileEditor};
 use crate::state::mode::{
     Browse, Chooser, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help, Mode,
 };
@@ -826,7 +826,9 @@ impl App {
             Action::EditConnection => {
                 if let Some((uuid, _, name)) = self.selected_autoconnect_target() {
                     let editable = self.data.find_saved_uuid(uuid).is_some_and(|profile| {
-                        matches!(profile.kind, SavedKind::Wifi { .. } | SavedKind::Ethernet)
+                        profile.kind.is_wifi()
+                            || profile.kind.is_ethernet()
+                            || profile.kind.is_wireguard()
                     });
                     if editable {
                         self.pending_profile = Some(uuid);
@@ -1180,11 +1182,35 @@ impl App {
         now: Instant,
         commands: &mut Vec<Command>,
     ) -> Mode {
+        if !matches!(action, Action::RemovePeer) {
+            editor.disarm_remove();
+        }
         if apply_form_action(&mut editor, &action) {
             return Mode::ProfileEditor(editor);
         }
 
         match action {
+            Action::AddPeer => {
+                editor.add_peer();
+            }
+            Action::RemovePeer => {
+                let index = match editor.form().current() {
+                    Some(field) => match field.key() {
+                        FieldKey::Peer(index, _) => Some(index),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                if let Some(index) = index {
+                    if editor.remove_armed() == Some(index) {
+                        editor.remove_peer();
+                        self.toast("Peer removed", ToastLevel::Info, now);
+                    } else {
+                        editor.arm_remove(index);
+                        self.toast("press again to remove", ToastLevel::Warning, now);
+                    }
+                }
+            }
             Action::Escape => {
                 if editor.is_dirty() {
                     if editor.close_armed() {
@@ -1237,11 +1263,35 @@ impl App {
         now: Instant,
         commands: &mut Vec<Command>,
     ) -> Mode {
+        if !matches!(action, Action::RemovePeer) {
+            editor.disarm_remove();
+        }
         if apply_form_action(&mut editor, &action) {
             return Mode::NewProfileEditor(editor);
         }
 
         match action {
+            Action::AddPeer => {
+                editor.add_peer();
+            }
+            Action::RemovePeer => {
+                let index = match editor.form().current() {
+                    Some(field) => match field.key() {
+                        FieldKey::Peer(index, _) => Some(index),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                if let Some(index) = index {
+                    if editor.remove_armed() == Some(index) {
+                        editor.remove_peer();
+                        self.toast("Peer removed", ToastLevel::Info, now);
+                    } else {
+                        editor.arm_remove(index);
+                        self.toast("press again to remove", ToastLevel::Warning, now);
+                    }
+                }
+            }
             Action::Escape => {
                 if editor.is_dirty() {
                     if editor.close_armed() {
@@ -1707,6 +1757,12 @@ fn apply_form_action<S>(editor: &mut ProfileEditor<S>, action: &Action) -> bool 
             Action::Right => editor.handle_input(InputRequest::GoToNextChar),
             Action::Home => editor.handle_input(InputRequest::GoToStart),
             Action::End => editor.handle_input(InputRequest::GoToEnd),
+            // Generate into the field being edited: commit what is typed, then
+            // overwrite it with a fresh key.
+            Action::GenerateKey => {
+                editor.commit_edit();
+                editor.generate_key();
+            }
             _ => {}
         }
         return true;
@@ -1719,6 +1775,7 @@ fn apply_form_action<S>(editor: &mut ProfileEditor<S>, action: &Action) -> bool 
         Action::EditField => editor.begin_edit(),
         Action::ToggleField => editor.toggle(),
         Action::CycleField(delta) => editor.cycle(*delta),
+        Action::GenerateKey => editor.generate_key(),
         _ => return false,
     }
     true

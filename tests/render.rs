@@ -166,7 +166,15 @@ fn hidden_wifi_existing_profile_hides_security_choice() {
 
 #[test]
 fn rename_modal() {
-    let mut app = app();
+    // A WireGuard profile now opens the profile editor; other VPN kinds keep
+    // the rename editor, which this checks.
+    let mut data = common::data();
+    for profile in &mut data.saved {
+        if profile.uuid == common::VPN {
+            profile.kind = nmru::nm::SavedKind::Other { kind: "VPN".into() };
+        }
+    }
+    let mut app = App::with_data(data, &nmru::config::Config::default());
     select_saved(&mut app, "wg-home");
     dispatch(&mut app, Action::EditConnection);
     let rendered = render(&app, WIDTH, HEIGHT, false);
@@ -249,6 +257,25 @@ fn profile_editor_security_open() {
     open_profile_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
     form_editor(&mut app).set_choice(FieldKey::SecurityKeyMgmt, 0);
     form_editor(&mut app).set_cursor(FieldKey::SecurityKeyMgmt);
+    assert_snapshot!(render(&app, 100, 34, false));
+}
+
+#[test]
+fn profile_editor_wireguard() {
+    let mut app = app();
+    select_saved(&mut app, "wg-home");
+    open_profile_editor(&mut app, common::VPN, "wireguard.json");
+    assert_snapshot!(render(&app, 100, 40, false));
+}
+
+#[test]
+fn new_wireguard_profile_form() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(
+        &mut app,
+        Action::SelectNewProfile(NewProfileKind::Wireguard),
+    );
     assert_snapshot!(render(&app, 100, 34, false));
 }
 

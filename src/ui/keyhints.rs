@@ -144,6 +144,9 @@ const FORM_HINT_ORDER: &[&str] = &[
     "toggle",
     "cycle_next",
     "cycle_prev",
+    "generate_key",
+    "add_peer",
+    "remove_peer",
     "top",
     "bottom",
 ];
@@ -199,13 +202,16 @@ fn hints(mode: &Mode, ui: &Ui, details_shown: bool) -> Vec<Hint> {
                 vec![hint(enter, "save", 1), hint("Esc", "cancel", 0)]
             }
         }
-        Mode::ProfileEditor(_) => {
-            ordered_hints(keymap.bindings(Context::Form), FORM_HINT_ORDER, ascii)
+        Mode::ProfileEditor(editor) => {
+            let mut form = ordered_hints(keymap.bindings(Context::Form), FORM_HINT_ORDER, ascii);
+            retain_wireguard_hints(&mut form, editor.has_wireguard());
+            form
         }
-        Mode::NewProfileEditor(_) => {
+        Mode::NewProfileEditor(editor) => {
             // Create mode has no delete, so its hint is left out.
             let mut form = ordered_hints(keymap.bindings(Context::Form), FORM_HINT_ORDER, ascii);
             form.retain(|hint| hint.description != "delete");
+            retain_wireguard_hints(&mut form, editor.has_wireguard());
             form
         }
         Mode::Chooser(_) => vec![hint(enter, "choose", 1), hint("Esc", "cancel", 0)],
@@ -226,6 +232,15 @@ fn ordered_hints(bindings: &Bindings, order: &[&str], ascii: bool) -> Vec<Hint> 
             Some(hint(chord.label(ascii), spec.label, spec.priority))
         })
         .collect()
+}
+
+/// WireGuard-only hints, dropped for every other profile kind.
+const WIREGUARD_HINTS: &[&str] = &["generate key", "add peer", "remove peer"];
+
+fn retain_wireguard_hints(hints: &mut Vec<Hint>, wireguard: bool) {
+    if !wireguard {
+        hints.retain(|hint| !WIREGUARD_HINTS.contains(&hint.description));
+    }
 }
 
 #[cfg(test)]
@@ -426,5 +441,44 @@ mod tests {
                 .any(|hint| hint.key == "D" && hint.description == "delete"),
             "{create_hints:?}"
         );
+    }
+
+    #[test]
+    fn wireguard_hints_appear_only_for_wireguard_profiles() {
+        use crate::nm::NewProfileKind;
+        use crate::state::form::ProfileEditor;
+        use crate::state::mode::{Browse, Mode};
+        use crate::theme::Theme;
+        use crate::ui::Ui;
+
+        let ui = Ui::new(Theme::new(false, false, false));
+        let wireguard = Mode::NewProfileEditor(ProfileEditor::new_profile(
+            NewProfileKind::Wireguard,
+            Browse::new(),
+        ));
+        let wifi = Mode::NewProfileEditor(ProfileEditor::new_profile(
+            NewProfileKind::Wifi,
+            Browse::new(),
+        ));
+
+        let wireguard_hints = super::hints(&wireguard, &ui, false);
+        for description in ["generate key", "add peer", "remove peer"] {
+            assert!(
+                wireguard_hints
+                    .iter()
+                    .any(|hint| hint.description == description),
+                "{description} missing: {wireguard_hints:?}"
+            );
+        }
+
+        let wifi_hints = super::hints(&wifi, &ui, false);
+        for description in ["generate key", "add peer", "remove peer"] {
+            assert!(
+                !wifi_hints
+                    .iter()
+                    .any(|hint| hint.description == description),
+                "{description} must not appear: {wifi_hints:?}"
+            );
+        }
     }
 }

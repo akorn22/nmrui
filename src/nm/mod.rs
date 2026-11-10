@@ -389,6 +389,15 @@ impl SavedKind {
         matches!(self, Self::Ethernet)
     }
 
+    /// Whether the profile is a WireGuard tunnel.
+    ///
+    /// The backend reports a WireGuard connection as a VPN whose provider is
+    /// `WireGuard`, matching the provider nmrs' settings summary produces.
+    #[must_use]
+    pub fn is_wireguard(&self) -> bool {
+        matches!(self, Self::Vpn { provider } if provider == "WireGuard")
+    }
+
     /// Whether the profile's Wi-Fi PSK is agent-owned.
     ///
     /// NetworkManager ignores a stored agent-owned secret and asks a secret

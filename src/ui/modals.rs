@@ -462,6 +462,7 @@ fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
         let command = match kind {
             NewProfileKind::Wifi => "wifi",
             NewProfileKind::Ethernet => "ethernet",
+            NewProfileKind::Wireguard => "wireguard",
         };
         let key = bindings
             .first_chord(command)
@@ -480,16 +481,17 @@ fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
         .max()
         .unwrap_or(0);
 
-    let rect = modal_rect(area, content_width, content_height(2, true));
+    let body = NewProfileKind::ALL.len() as u16;
+    let rect = modal_rect(area, content_width, content_height(body, true));
     let block = modal_block(title, theme.cyan(), theme);
     let inner = block.inner(rect);
     draw_shadow_and_clear(frame, rect, theme);
     frame.render_widget(block, rect);
-    if inner.height < 4 {
+    if inner.height < body + 2 {
         return;
     }
 
-    let rows = Layout::vertical([Constraint::Length(1); 4]).split(inner);
+    let rows = Layout::vertical(vec![Constraint::Length(1); (body + 2) as usize]).split(inner);
     for (index, (kind, key)) in options.iter().enumerate() {
         let selected = *kind == chooser.selected();
         let row_style = if selected {
@@ -510,7 +512,7 @@ fn draw_chooser(frame: &mut Frame, ui: &Ui, area: Rect, chooser: &Chooser) {
             Style::default().fg(theme.muted()),
         )))
         .alignment(Alignment::Center),
-        rows[3],
+        rows[NewProfileKind::ALL.len() + 1],
     );
 }
 

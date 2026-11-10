@@ -1,0 +1,39 @@
+---
+source: tests/render.rs
+assertion_line: 268
+expression: "render(&app, 100, 34, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────────────────────────╮
+│ ╭ New WireGuard profile ───────────────────────────────────────────────────────────────────────╮󰄬│
+│ │── General ───────────────────────────────────────────────────────────────────────────────────│󰉉│
+│─│   Name                                                                                       │ │
+│ │   Interface             wg0                                                                  │ │
+│ │   Autoconnect           off                                                                  │ │
+│ │   Priority              0                                                                    │ │
+│ │── WireGuard ─────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Private key           ctrl+g to generate                                                   │ │
+│ │   Public key            (hidden; set a new private key to see it)                            │ │
+│ │   Listen port                                                                                │ │
+│ │   MTU                                                                                        │ │
+│ │   Fwmark                                                                                     │ │
+│ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                                               │ │
+│ │   Addresses                                                                                  │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                                                                                        │ │
+│ │   Search domains                                                                             │ │
+│ │   Routes                                                                                     │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                disabled                                                             │ │
+│ │   Addresses                                                                                  │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                                                                                        │ │
+│ │   Search domains                                                                             │ │
+│ │   Routes                                                                                     │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
+ NEW │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
+ Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Ctrl-g generate key

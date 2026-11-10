@@ -27,6 +27,13 @@ directories = "6"
 zeroize = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["serde", "v4"] }
+# WireGuard key generation and public-key derivation. `static_secrets` gives
+# `StaticSecret`, `getrandom` the OS CSPRNG behind `StaticSecret::random()`;
+# `precomputed-tables` (a default) is not needed for key derivation.
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "getrandom", "zeroize"] }
+# Base64 for WireGuard keys (already in the tree through nmrs). `simd-unsafe`
+# (a default) is not wanted; the pure implementation is fast enough here.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 # Secret Service (org.freedesktop.secrets) client for the wallet. zbus 5 keeps
 # it on the same D-Bus stack as nmrs; `rt-tokio-crypto-rust` provides the tokio
 # runtime integration and the DH session crypto (the crate needs one crypto

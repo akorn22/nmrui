@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{
     ActiveLink, AppError, BackendEvents, Connectivity, Device, DeviceKind, DeviceState,
     NetworkBackend, Radios, RawSettings, SavedKind, SavedProfile, SecurityKind, Snapshot, Target,
-    VpnProfile, WifiNetwork,
+    VpnProfile, WifiNetwork, profile,
 };
 use nmrs::builders::WifiConnectionBuilder;
 use nmrs::{
@@ -483,7 +483,7 @@ impl NetworkBackend for NmrsBackend {
             .map_err(AppError::from)
     }
 
-    async fn update_profile(&self, uuid: Uuid, settings: RawSettings) -> Result<(), AppError> {
+    async fn update_profile(&self, uuid: Uuid, mut settings: RawSettings) -> Result<(), AppError> {
         use nmrs::raw::zbus::Proxy;
         use nmrs::raw::zvariant::{DynamicTuple, OwnedObjectPath};
 
@@ -520,6 +520,22 @@ impl NetworkBackend for NmrsBackend {
             .get_property("Unsaved")
             .await
             .map_err(profile_dbus_error)?;
+
+        // NetworkManager replaces *all* secrets of a setting when the `Update`
+        // map carries any secret for it, so read back the secrets it currently
+        // holds and merge in the ones this map leaves out (for example a
+        // WireGuard private key when only a peer's preshared key changed). A
+        // `GetSecrets` error, e.g. when nothing is stored, means there is
+        // nothing to merge and is not a failure.
+        for setting in profile::settings_with_secrets(&settings) {
+            let request = DynamicTuple((setting.to_owned(),));
+            if let Ok(current) = proxy
+                .call::<_, _, RawSettings>("GetSecrets", &request)
+                .await
+            {
+                profile::merge_current_secrets(&mut settings, setting, &current);
+            }
+        }
 
         let body = DynamicTuple((settings,));
         if unsaved {

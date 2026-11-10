@@ -34,6 +34,12 @@ pub enum Action {
     ToggleField,
     CycleField(i32),
     SaveProfile,
+    /// Append an empty WireGuard peer section to the editor.
+    AddPeer,
+    /// Remove the WireGuard peer under the cursor (after confirmation).
+    RemovePeer,
+    /// Generate a WireGuard private key into the focused field.
+    GenerateKey,
     ToggleAutoconnect,
     ToggleWifi,
     ToggleRemember,

@@ -16,7 +16,7 @@ use nmru::{
         NewProfileKind, RawSettings, Target,
         profile::{self, ProfileSettings},
     },
-    state::form::{Existing, FieldKey, Form, New, ProfileEditor},
+    state::form::{Existing, FieldKey, Form, New, PeerField, ProfileEditor},
     state::mode::{Browse, Mode},
 };
 use pretty_assertions::assert_eq;
@@ -713,6 +713,284 @@ fn a_new_ethernet_map_carries_the_manual_address_and_gateway() {
     assert_eq!(
         u32::try_from(rows[0]["prefix"].try_clone().unwrap()).unwrap(),
         24
+    );
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard
+// ---------------------------------------------------------------------------
+
+fn is_base64_key(value: &str) -> bool {
+    value.len() == 44
+        && value.ends_with('=')
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "+/=".contains(character))
+}
+
+#[test]
+fn wireguard_fixture_loads_into_the_editor() {
+    let mut app = common::app();
+    select_saved(&mut app, "wg-home");
+    let _ = open_editor(&mut app, common::VPN, "wireguard.json");
+
+    let editor = editor(&mut app);
+    let form = editor.form();
+    assert_eq!(
+        form.field(FieldKey::InterfaceName).unwrap().value(),
+        "nmrufxwg0"
+    );
+    assert_eq!(form.field(FieldKey::Autoconnect).unwrap().value(), "off");
+    assert_eq!(
+        form.field(FieldKey::WireguardListenPort).unwrap().value(),
+        "51820"
+    );
+    assert_eq!(form.field(FieldKey::WireguardMtu).unwrap().value(), "1380");
+    assert_eq!(form.field(FieldKey::WireguardFwmark).unwrap().value(), "");
+    // Secrets are never pre-filled.
+    assert_eq!(
+        form.field(FieldKey::WireguardPrivateKey).unwrap().value(),
+        ""
+    );
+    assert_eq!(
+        form.field(FieldKey::WireguardPublicKey).unwrap().value(),
+        "(hidden; set a new private key to see it)"
+    );
+    assert_eq!(
+        form.field(FieldKey::Peer(0, PeerField::PublicKey))
+            .unwrap()
+            .value(),
+        "p2ok52B11srW/f4XwxU6HBqzgh3b3UE5Cs/s53B3/Fk="
+    );
+    assert_eq!(
+        form.field(FieldKey::Peer(0, PeerField::Endpoint))
+            .unwrap()
+            .value(),
+        "192.0.2.10:51820"
+    );
+    assert_eq!(
+        form.field(FieldKey::Peer(0, PeerField::AllowedIps))
+            .unwrap()
+            .value(),
+        "10.99.0.0/24, fd99::/64"
+    );
+    assert_eq!(
+        form.field(FieldKey::Peer(0, PeerField::Keepalive))
+            .unwrap()
+            .value(),
+        "25"
+    );
+    assert_eq!(
+        form.field(FieldKey::Peer(0, PeerField::PresharedKey))
+            .unwrap()
+            .value(),
+        ""
+    );
+}
+
+#[test]
+fn typing_a_private_key_shows_the_derived_public_key() {
+    let mut app = common::app();
+    select_saved(&mut app, "wg-home");
+    open_editor(&mut app, common::VPN, "wireguard.json");
+
+    // RFC 7748 section 6.1, Alice's key pair (base64).
+    editor(&mut app).set_text(
+        FieldKey::WireguardPrivateKey,
+        "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=",
+    );
+    let editor = editor(&mut app);
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::WireguardPublicKey)
+            .unwrap()
+            .value(),
+        "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
+    );
+}
+
+#[test]
+fn ctrl_g_generates_a_private_key_and_its_public_key() {
+    let mut app = common::app();
+    select_saved(&mut app, "wg-home");
+    open_editor(&mut app, common::VPN, "wireguard.json");
+
+    editor(&mut app).set_cursor(FieldKey::WireguardPrivateKey);
+    let dispatch = app.dispatch(Action::GenerateKey, now());
+    assert!(dispatch.commands.is_empty());
+
+    let editor = editor(&mut app);
+    // The secret field masks the key; 44 mask characters for 44 base64 bytes.
+    let private = editor
+        .form()
+        .field(FieldKey::WireguardPrivateKey)
+        .unwrap()
+        .value();
+    assert_eq!(private.chars().count(), 44);
+    assert!(!private.contains('A'), "the key must not be shown");
+    let public = editor
+        .form()
+        .field(FieldKey::WireguardPublicKey)
+        .unwrap()
+        .value();
+    assert!(is_base64_key(&public), "unexpected public key: {public}");
+}
+
+#[test]
+fn add_peer_then_remove_peer_needs_two_presses() {
+    let mut app = common::app();
+    select_saved(&mut app, "wg-home");
+    open_editor(&mut app, common::VPN, "wireguard.json");
+
+    app.dispatch(Action::AddPeer, now());
+    {
+        let editor = editor(&mut app);
+        assert!(
+            editor
+                .form()
+                .field(FieldKey::Peer(1, PeerField::PublicKey))
+                .is_some()
+        );
+        assert!(editor.is_dirty(), "adding a peer dirties the form");
+        editor.set_cursor(FieldKey::Peer(1, PeerField::PublicKey));
+    }
+
+    app.dispatch(Action::RemovePeer, now());
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("press again to remove")
+    );
+    {
+        let editor = editor(&mut app);
+        assert!(
+            editor
+                .form()
+                .field(FieldKey::Peer(1, PeerField::PublicKey))
+                .is_some(),
+            "the first press only arms the removal"
+        );
+    }
+
+    app.dispatch(Action::RemovePeer, now());
+    let editor = editor(&mut app);
+    assert!(
+        editor
+            .form()
+            .field(FieldKey::Peer(1, PeerField::PublicKey))
+            .is_none(),
+        "the second press removes the peer"
+    );
+}
+
+#[test]
+fn generating_a_wireguard_key_needs_the_private_key_field() {
+    let mut app = common::app();
+    select_saved(&mut app, "wg-home");
+    open_editor(&mut app, common::VPN, "wireguard.json");
+
+    editor(&mut app).set_cursor(FieldKey::WireguardListenPort);
+    app.dispatch(Action::GenerateKey, now());
+    let Mode::ProfileEditor(editor) = app.mode() else {
+        panic!("expected profile editor");
+    };
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::WireguardPrivateKey)
+            .unwrap()
+            .value(),
+        "",
+        "generate_key only acts on the Private key field"
+    );
+}
+
+#[test]
+fn creating_a_wireguard_profile_emits_add_profile() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wireguard);
+    create_editor(&mut app).set_text(FieldKey::Ipv4Addresses, "10.99.0.2/24");
+    create_editor(&mut app).set_cursor(FieldKey::WireguardPrivateKey);
+
+    let dispatch = app.dispatch(Action::GenerateKey, now());
+    assert!(dispatch.commands.is_empty());
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+        panic!("expected AddProfile");
+    };
+    assert!(matches!(wallet, WalletChange::None));
+    assert_eq!(map_text(map, "connection", "type"), "wireguard");
+    assert_eq!(map_text(map, "connection", "interface-name"), "wg0");
+    // The name falls back to the interface name.
+    assert_eq!(map_text(map, "connection", "id"), "wg0");
+    assert!(!bool::try_from(map["connection"]["autoconnect"].try_clone().unwrap()).unwrap());
+    let uuid = Uuid::parse_str(&map_text(map, "connection", "uuid")).expect("uuid");
+    assert_eq!(uuid.get_version(), Some(uuid::Version::Random));
+
+    let private = map_text(map, "wireguard", "private-key");
+    assert!(is_base64_key(&private), "unexpected private key: {private}");
+    assert_eq!(map_u32(map, "wireguard", "private-key-flags"), 0);
+    // No peer was added.
+    assert!(!map["wireguard"].contains_key("peers"));
+
+    assert_eq!(map_text(map, "ipv4", "method"), "manual");
+    let rows = Vec::<HashMap<String, OwnedValue>>::try_from(
+        map["ipv4"]["address-data"].try_clone().expect("clone"),
+    )
+    .expect("address rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        String::try_from(rows[0]["address"].try_clone().unwrap()).unwrap(),
+        "10.99.0.2"
+    );
+    assert_eq!(
+        u32::try_from(rows[0]["prefix"].try_clone().unwrap()).unwrap(),
+        24
+    );
+    assert_eq!(map_text(map, "ipv6", "method"), "disabled");
+}
+
+#[test]
+fn creating_a_wireguard_profile_without_a_key_is_a_field_error() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wireguard);
+    create_editor(&mut app).set_text(FieldKey::Ipv4Addresses, "10.99.0.2/24");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(dispatch.commands.is_empty());
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the create form");
+    };
+    assert!(
+        editor
+            .form()
+            .field(FieldKey::WireguardPrivateKey)
+            .and_then(|field| field.error())
+            .is_some()
+    );
+}
+
+#[test]
+fn a_wireguard_profile_without_an_address_is_a_field_error() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wireguard);
+    create_editor(&mut app).set_cursor(FieldKey::WireguardPrivateKey);
+    app.dispatch(Action::GenerateKey, now());
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(dispatch.commands.is_empty());
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the create form");
+    };
+    assert!(
+        editor
+            .form()
+            .field(FieldKey::Ipv4Addresses)
+            .and_then(|field| field.error())
+            .is_some(),
+        "manual IPv4 without an address must be rejected"
     );
 }
 

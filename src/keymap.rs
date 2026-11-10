@@ -492,7 +492,7 @@ static IN_FLIGHT_COMMANDS: [CommandSpec; 1] = [CommandSpec {
     default_chords: &["Esc"],
 }];
 
-static CHOOSER_COMMANDS: [CommandSpec; 6] = [
+static CHOOSER_COMMANDS: [CommandSpec; 7] = [
     CommandSpec {
         name: "move_down",
         action: Action::Move(1),
@@ -520,6 +520,13 @@ static CHOOSER_COMMANDS: [CommandSpec; 6] = [
         help: None,
         hint: None,
         default_chords: &["e"],
+    },
+    CommandSpec {
+        name: "wireguard",
+        action: Action::SelectNewProfile(NewProfileKind::Wireguard),
+        help: None,
+        hint: None,
+        default_chords: &["g"],
     },
     CommandSpec {
         name: "confirm",
@@ -554,7 +561,7 @@ static EDITOR_COMMANDS: [CommandSpec; 2] = [
     },
 ];
 
-static FORM_COMMANDS: [CommandSpec; 11] = [
+static FORM_COMMANDS: [CommandSpec; 14] = [
     CommandSpec {
         name: "next_field",
         action: Action::NextField,
@@ -596,6 +603,27 @@ static FORM_COMMANDS: [CommandSpec; 11] = [
         help: Some("previous choice"),
         hint: Some(hint("previous choice", 2)),
         default_chords: &["h", "Left"],
+    },
+    CommandSpec {
+        name: "generate_key",
+        action: Action::GenerateKey,
+        help: Some("generate a WireGuard private key"),
+        hint: Some(hint("generate key", 5)),
+        default_chords: &["ctrl+g"],
+    },
+    CommandSpec {
+        name: "add_peer",
+        action: Action::AddPeer,
+        help: Some("add a WireGuard peer"),
+        hint: Some(hint("add peer", 4)),
+        default_chords: &["a"],
+    },
+    CommandSpec {
+        name: "remove_peer",
+        action: Action::RemovePeer,
+        help: Some("remove a WireGuard peer"),
+        hint: Some(hint("remove peer", 3)),
+        default_chords: &["X"],
     },
     CommandSpec {
         name: "save",
@@ -734,7 +762,7 @@ static BROWSE_HELP_ROWS: [HelpRowSpec; 18] = [
     },
 ];
 
-static FORM_HELP_ROWS: [HelpRowSpec; 8] = [
+static FORM_HELP_ROWS: [HelpRowSpec; 10] = [
     HelpRowSpec {
         commands: &["next_field", "prev_field"],
         layout: RowLayout::Parallel,
@@ -749,6 +777,14 @@ static FORM_HELP_ROWS: [HelpRowSpec; 8] = [
     },
     HelpRowSpec {
         commands: &["cycle_next", "cycle_prev"],
+        layout: RowLayout::Parallel,
+    },
+    HelpRowSpec {
+        commands: &["generate_key"],
+        layout: RowLayout::All,
+    },
+    HelpRowSpec {
+        commands: &["add_peer", "remove_peer"],
         layout: RowLayout::Parallel,
     },
     HelpRowSpec {
@@ -1586,6 +1622,18 @@ mod tests {
             form.chords("close"),
             Some(&[Chord::parse("Esc").unwrap(), Chord::parse("q").unwrap()][..])
         );
+        assert_eq!(
+            form.chords("generate_key"),
+            Some(&[Chord::parse("ctrl+g").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("add_peer"),
+            Some(&[Chord::parse("a").unwrap()][..])
+        );
+        assert_eq!(
+            form.chords("remove_peer"),
+            Some(&[Chord::parse("X").unwrap()][..])
+        );
         assert_eq!(form.chords("top"), Some(&[Chord::parse("g").unwrap()][..]));
         assert_eq!(
             form.chords("bottom"),
@@ -1729,6 +1777,10 @@ mod tests {
         assert_eq!(
             map_key(&press(KeyCode::Char('e')), &chooser, &keymap),
             Some(Action::SelectNewProfile(NewProfileKind::Ethernet))
+        );
+        assert_eq!(
+            map_key(&press(KeyCode::Char('g')), &chooser, &keymap),
+            Some(Action::SelectNewProfile(NewProfileKind::Wireguard))
         );
         assert_eq!(
             map_key(&press(KeyCode::Char('j')), &chooser, &keymap),

@@ -547,7 +547,15 @@ fn hidden_open_network_connects_without_a_password() {
 
 #[test]
 fn rename_vpn_profile_prefills_and_emits_command() {
-    let mut app = app();
+    // WireGuard profiles now open the profile editor; other VPN kinds keep the
+    // rename overlay, which this checks.
+    let mut data = common::data();
+    for profile in &mut data.saved {
+        if profile.uuid == VPN {
+            profile.kind = nmru::nm::SavedKind::Other { kind: "VPN".into() };
+        }
+    }
+    let mut app = App::with_data(data, &nmru::config::Config::default());
     select_saved(&mut app, "wg-home");
     let dispatch = app.dispatch(Action::EditConnection, now());
     assert!(dispatch.commands.is_empty());

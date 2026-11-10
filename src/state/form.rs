@@ -10,18 +10,22 @@
 //! then runs [`profile::validate`] before [`profile::edit_to_map`], so there is
 //! no path from the form to a settings map that skips validation.
 
-use std::{fmt::Display, str::FromStr};
+use std::{collections::HashMap, fmt::Display, str::FromStr};
 
 use tui_input::{Input, InputRequest};
 use uuid::Uuid;
 
 use crate::action::{Secret, WalletChange};
 use crate::nm::profile::{
-    self, Band, IpAddress, IpMethod, IpRoute, IpSettings, MacSetting, NewProfileKind,
-    ProfileSettings, PskStorage, RawSettings, SecurityEdit, SecurityMode, ValidProfile,
+    self, Band, IpAddress, IpMethod, IpNet, IpRoute, IpSettings, MacSetting, NewProfileKind,
+    ProfileSettings, PskChange, PskFlags, PskStorage, RawSettings, SecurityEdit, SecurityMode,
+    ValidProfile, WireguardKey, WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
 };
 use crate::state::connect::SecretInput;
 use crate::state::mode::{Browse, Mode};
+
+/// Shown for the read-only public-key row until a new private key is entered.
+pub const HIDDEN_PUBLIC_KEY: &str = "(hidden; set a new private key to see it)";
 
 /// A section heading in the form.  Sections are only built for settings the
 /// profile actually has.
@@ -31,21 +35,63 @@ pub enum Section {
     Wifi,
     Security,
     Ethernet,
+    Wireguard,
+    /// One WireGuard peer, numbered from zero.
+    Peer(usize),
     Ipv4,
     Ipv6,
 }
 
 impl Section {
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::General => "General",
-            Self::Wifi => "Wi-Fi",
-            Self::Security => "Security",
-            Self::Ethernet => "Ethernet",
-            Self::Ipv4 => "IPv4",
-            Self::Ipv6 => "IPv6",
+            Self::General => "General".to_owned(),
+            Self::Wifi => "Wi-Fi".to_owned(),
+            Self::Security => "Security".to_owned(),
+            Self::Ethernet => "Ethernet".to_owned(),
+            Self::Wireguard => "WireGuard".to_owned(),
+            Self::Peer(index) => format!("Peer {}", index + 1),
+            Self::Ipv4 => "IPv4".to_owned(),
+            Self::Ipv6 => "IPv6".to_owned(),
         }
+    }
+}
+
+/// A field within one WireGuard peer section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PeerField {
+    PublicKey,
+    Endpoint,
+    AllowedIps,
+    Keepalive,
+    PresharedKey,
+}
+
+impl PeerField {
+    /// The settings key a validation error uses for this field.
+    #[must_use]
+    pub fn settings_key(self) -> &'static str {
+        match self {
+            Self::PublicKey => "public-key",
+            Self::Endpoint => "endpoint",
+            Self::AllowedIps => "allowed-ips",
+            Self::Keepalive => "persistent-keepalive",
+            Self::PresharedKey => "preshared-key",
+        }
+    }
+
+    /// Map a settings key back to its peer field.
+    #[must_use]
+    pub fn from_settings_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "public-key" => Self::PublicKey,
+            "endpoint" => Self::Endpoint,
+            "allowed-ips" => Self::AllowedIps,
+            "persistent-keepalive" => Self::Keepalive,
+            "preshared-key" => Self::PresharedKey,
+            _ => return None,
+        })
     }
 }
 
@@ -67,6 +113,13 @@ pub enum FieldKey {
     SecurityStorage,
     EthernetMtu,
     EthernetMac,
+    WireguardPrivateKey,
+    WireguardPublicKey,
+    WireguardListenPort,
+    WireguardMtu,
+    WireguardFwmark,
+    /// A field of the peer at this index.
+    Peer(usize, PeerField),
     Ipv4Method,
     Ipv4Addresses,
     Ipv4Gateway,
@@ -86,43 +139,57 @@ pub enum FieldKey {
 impl FieldKey {
     /// The settings key a validation error uses for this field.
     #[must_use]
-    pub fn settings_key(self) -> &'static str {
+    pub fn settings_key(self) -> String {
         match self {
-            Self::ConnectionId => "connection.id",
-            Self::InterfaceName => "connection.interface-name",
-            Self::Autoconnect => "connection.autoconnect",
-            Self::AutoconnectPriority => "connection.autoconnect-priority",
-            Self::WifiSsid => "802-11-wireless.ssid",
-            Self::WifiHidden => "802-11-wireless.hidden",
-            Self::WifiBand => "802-11-wireless.band",
-            Self::WifiBssid => "802-11-wireless.bssid",
-            Self::WifiMac => "802-11-wireless.assigned-mac-address",
-            Self::WifiMtu => "802-11-wireless.mtu",
-            Self::SecurityKeyMgmt => "802-11-wireless-security.key-mgmt",
-            Self::SecurityPassword => "802-11-wireless-security.psk",
-            Self::SecurityStorage => "802-11-wireless-security.psk-flags",
-            Self::EthernetMtu => "802-3-ethernet.mtu",
-            Self::EthernetMac => "802-3-ethernet.assigned-mac-address",
-            Self::Ipv4Method => "ipv4.method",
-            Self::Ipv4Addresses => "ipv4.addresses",
-            Self::Ipv4Gateway => "ipv4.gateway",
-            Self::Ipv4Dns => "ipv4.dns",
-            Self::Ipv4Search => "ipv4.dns-search",
-            Self::Ipv4Routes => "ipv4.routes",
-            Self::Ipv4IgnoreAutoDns => "ipv4.ignore-auto-dns",
-            Self::Ipv6Method => "ipv6.method",
-            Self::Ipv6Addresses => "ipv6.addresses",
-            Self::Ipv6Gateway => "ipv6.gateway",
-            Self::Ipv6Dns => "ipv6.dns",
-            Self::Ipv6Search => "ipv6.dns-search",
-            Self::Ipv6Routes => "ipv6.routes",
-            Self::Ipv6IgnoreAutoDns => "ipv6.ignore-auto-dns",
+            Self::ConnectionId => "connection.id".to_owned(),
+            Self::InterfaceName => "connection.interface-name".to_owned(),
+            Self::Autoconnect => "connection.autoconnect".to_owned(),
+            Self::AutoconnectPriority => "connection.autoconnect-priority".to_owned(),
+            Self::WifiSsid => "802-11-wireless.ssid".to_owned(),
+            Self::WifiHidden => "802-11-wireless.hidden".to_owned(),
+            Self::WifiBand => "802-11-wireless.band".to_owned(),
+            Self::WifiBssid => "802-11-wireless.bssid".to_owned(),
+            Self::WifiMac => "802-11-wireless.assigned-mac-address".to_owned(),
+            Self::WifiMtu => "802-11-wireless.mtu".to_owned(),
+            Self::SecurityKeyMgmt => "802-11-wireless-security.key-mgmt".to_owned(),
+            Self::SecurityPassword => "802-11-wireless-security.psk".to_owned(),
+            Self::SecurityStorage => "802-11-wireless-security.psk-flags".to_owned(),
+            Self::EthernetMtu => "802-3-ethernet.mtu".to_owned(),
+            Self::EthernetMac => "802-3-ethernet.assigned-mac-address".to_owned(),
+            Self::WireguardPrivateKey => "wireguard.private-key".to_owned(),
+            Self::WireguardPublicKey => "wireguard.public-key".to_owned(),
+            Self::WireguardListenPort => "wireguard.listen-port".to_owned(),
+            Self::WireguardMtu => "wireguard.mtu".to_owned(),
+            Self::WireguardFwmark => "wireguard.fwmark".to_owned(),
+            Self::Peer(index, field) => {
+                format!("wireguard.peers.{index}.{}", field.settings_key())
+            }
+            Self::Ipv4Method => "ipv4.method".to_owned(),
+            Self::Ipv4Addresses => "ipv4.addresses".to_owned(),
+            Self::Ipv4Gateway => "ipv4.gateway".to_owned(),
+            Self::Ipv4Dns => "ipv4.dns".to_owned(),
+            Self::Ipv4Search => "ipv4.dns-search".to_owned(),
+            Self::Ipv4Routes => "ipv4.routes".to_owned(),
+            Self::Ipv4IgnoreAutoDns => "ipv4.ignore-auto-dns".to_owned(),
+            Self::Ipv6Method => "ipv6.method".to_owned(),
+            Self::Ipv6Addresses => "ipv6.addresses".to_owned(),
+            Self::Ipv6Gateway => "ipv6.gateway".to_owned(),
+            Self::Ipv6Dns => "ipv6.dns".to_owned(),
+            Self::Ipv6Search => "ipv6.dns-search".to_owned(),
+            Self::Ipv6Routes => "ipv6.routes".to_owned(),
+            Self::Ipv6IgnoreAutoDns => "ipv6.ignore-auto-dns".to_owned(),
         }
     }
 
     /// Map a validation error's settings key back to its form field.
     #[must_use]
     pub fn from_settings_key(key: &str) -> Option<Self> {
+        if let Some(rest) = key.strip_prefix("wireguard.peers.") {
+            let (index, field) = rest.split_once('.')?;
+            let index = index.parse().ok()?;
+            let field = PeerField::from_settings_key(field)?;
+            return Some(Self::Peer(index, field));
+        }
         Some(match key {
             "connection.id" => Self::ConnectionId,
             "connection.interface-name" => Self::InterfaceName,
@@ -139,6 +206,11 @@ impl FieldKey {
             "802-11-wireless-security.psk-flags" => Self::SecurityStorage,
             "802-3-ethernet.mtu" => Self::EthernetMtu,
             "802-3-ethernet.assigned-mac-address" => Self::EthernetMac,
+            "wireguard.private-key" => Self::WireguardPrivateKey,
+            "wireguard.public-key" => Self::WireguardPublicKey,
+            "wireguard.listen-port" => Self::WireguardListenPort,
+            "wireguard.mtu" => Self::WireguardMtu,
+            "wireguard.fwmark" => Self::WireguardFwmark,
             "ipv4.method" => Self::Ipv4Method,
             "ipv4.addresses" => Self::Ipv4Addresses,
             "ipv4.gateway" => Self::Ipv4Gateway,
@@ -233,6 +305,8 @@ pub struct Field {
     value: FieldValue,
     initial: FieldValue,
     error: Option<String>,
+    /// Placeholder shown while an empty value would be blank.
+    hint: Option<String>,
 }
 
 impl Field {
@@ -245,6 +319,7 @@ impl Field {
             initial: FieldValue::Text(value.clone()),
             value: FieldValue::Text(value),
             error: None,
+            hint: None,
         }
     }
 
@@ -257,6 +332,7 @@ impl Field {
             initial: FieldValue::Toggle(value),
             value: FieldValue::Toggle(value),
             error: None,
+            hint: None,
         }
     }
 
@@ -276,6 +352,7 @@ impl Field {
             initial: FieldValue::Choice(selected),
             value: FieldValue::Choice(selected),
             error: None,
+            hint: None,
         }
     }
 
@@ -288,6 +365,7 @@ impl Field {
             initial: FieldValue::ReadOnly(value.clone()),
             value: FieldValue::ReadOnly(value),
             error: None,
+            hint: None,
         }
     }
 
@@ -301,6 +379,14 @@ impl Field {
             initial: FieldValue::Secret(None),
             value: FieldValue::Secret(None),
             error: None,
+            hint: None,
+        }
+    }
+
+    /// Replace a read-only field's value (the derived public key).
+    fn set_read_only(&mut self, value: String) {
+        if self.kind == FieldKind::ReadOnly {
+            self.value = FieldValue::ReadOnly(value);
         }
     }
 
@@ -361,7 +447,7 @@ impl Field {
                 let mask = if ascii { '*' } else { '•' };
                 std::iter::repeat_n(mask, secret.expose().chars().count()).collect()
             }
-            FieldValue::Secret(None) => String::new(),
+            FieldValue::Secret(None) => self.hint.clone().unwrap_or_default(),
             FieldValue::Toggle(value) => if *value { "on" } else { "off" }.to_owned(),
             FieldValue::Choice(index) => self
                 .kind
@@ -501,6 +587,9 @@ pub struct Form<S> {
     fields: Vec<Field>,
     cursor: usize,
     state: S,
+    /// Set by [`Form::add_peer`]/[`Form::remove_peer`], whose effect is not
+    /// captured by any field's value and so would not mark the form dirty.
+    peers_changed: bool,
 }
 
 impl Form<Navigate> {
@@ -659,6 +748,50 @@ impl Form<Navigate> {
             ));
         }
 
+        if let Some(wireguard) = &settings.wireguard {
+            fields.push(Field::secret(
+                FieldKey::WireguardPrivateKey,
+                "Private key",
+                Section::Wireguard,
+            ));
+            fields.push(Field::read_only(
+                FieldKey::WireguardPublicKey,
+                "Public key",
+                Section::Wireguard,
+                HIDDEN_PUBLIC_KEY.to_owned(),
+            ));
+            fields.push(Field::text(
+                FieldKey::WireguardListenPort,
+                "Listen port",
+                Section::Wireguard,
+                wireguard
+                    .listen_port
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            ));
+            fields.push(Field::text(
+                FieldKey::WireguardMtu,
+                "MTU",
+                Section::Wireguard,
+                wireguard
+                    .mtu
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            ));
+            fields.push(Field::text(
+                FieldKey::WireguardFwmark,
+                "Fwmark",
+                Section::Wireguard,
+                wireguard
+                    .fwmark
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            ));
+            for (index, peer) in wireguard.peers.iter().enumerate() {
+                fields.extend(peer_fields(index, peer));
+            }
+        }
+
         if raw.contains_key("ipv4") {
             push_ip_fields(
                 &mut fields,
@@ -700,6 +833,7 @@ impl Form<Navigate> {
             fields,
             cursor,
             state: Navigate,
+            peers_changed: false,
         }
     }
 
@@ -768,6 +902,7 @@ impl Form<Navigate> {
                 index: self.cursor,
                 buffer,
             },
+            peers_changed: self.peers_changed,
         })
     }
 
@@ -796,6 +931,9 @@ impl Form<Navigate> {
         if let Some(field) = self.fields.iter_mut().find(|field| field.key == key) {
             field.set_text(value.into());
         }
+        if key == FieldKey::WireguardPrivateKey {
+            self.refresh_public_key();
+        }
     }
 
     /// Change a toggle field's value directly.
@@ -817,6 +955,13 @@ impl Form<Navigate> {
             if index < len {
                 field.value = FieldValue::Choice(index);
             }
+        }
+    }
+
+    /// Set the placeholder shown while a field's value is blank.
+    pub fn set_hint(&mut self, key: FieldKey, hint: &str) {
+        if let Some(field) = self.fields.iter_mut().find(|field| field.key == key) {
+            field.hint = Some(hint.to_owned());
         }
     }
 
@@ -860,6 +1005,144 @@ impl Form<Navigate> {
             mode,
             storage,
             new_psk,
+        })
+    }
+
+    /// Whether this form edits a WireGuard profile.
+    #[must_use]
+    pub fn has_wireguard(&self) -> bool {
+        self.field(FieldKey::WireguardPrivateKey).is_some()
+    }
+
+    /// The number of peer sections, derived from their field keys.
+    fn peer_count(&self) -> usize {
+        self.fields
+            .iter()
+            .filter_map(|field| match field.key {
+                FieldKey::Peer(index, _) => Some(index),
+                _ => None,
+            })
+            .max()
+            .map_or(0, |index| index + 1)
+    }
+
+    /// Append an empty peer section after the last one.
+    pub fn add_peer(&mut self) {
+        if !self.has_wireguard() {
+            return;
+        }
+        let index = self.peer_count();
+        let fields = peer_fields(index, &WireguardPeer::default());
+        let insert_at = self
+            .fields
+            .iter()
+            .position(|field| matches!(field.section, Section::Ipv4 | Section::Ipv6))
+            .unwrap_or(self.fields.len());
+        self.fields.splice(insert_at..insert_at, fields);
+        self.peers_changed = true;
+    }
+
+    /// Remove the peer section the cursor is in, renumbering the rest.
+    ///
+    /// Returns the removed peer's index, or `None` when the cursor is not in
+    /// a peer section.
+    pub fn remove_peer(&mut self) -> Option<usize> {
+        let index = match self.current().map(Field::key) {
+            Some(FieldKey::Peer(index, _)) => index,
+            _ => return None,
+        };
+        let start = self
+            .fields
+            .iter()
+            .position(|field| field.key == FieldKey::Peer(index, PeerField::PublicKey))?;
+        let count = self
+            .fields
+            .iter()
+            .filter(|field| matches!(field.key, FieldKey::Peer(other, _) if other == index))
+            .count();
+        self.fields.drain(start..start + count);
+        for field in &mut self.fields {
+            if let FieldKey::Peer(other, peer_field) = field.key
+                && other > index
+            {
+                field.key = FieldKey::Peer(other - 1, peer_field);
+                if let Section::Peer(section) = field.section {
+                    field.section = Section::Peer(section - 1);
+                }
+            }
+        }
+        self.peers_changed = true;
+        self.cursor = start.min(self.fields.len().saturating_sub(1));
+        Some(index)
+    }
+
+    /// Generate a new private key into the Private key field.
+    ///
+    /// Only acts when the cursor is on that field.
+    pub fn generate_key(&mut self) {
+        if self.current().map(Field::key) != Some(FieldKey::WireguardPrivateKey) {
+            return;
+        }
+        let key = profile::generate_private_key();
+        if let Some(field) = self
+            .fields
+            .iter_mut()
+            .find(|field| field.key == FieldKey::WireguardPrivateKey)
+        {
+            field.set_secret(Some(key.to_secret()));
+        }
+        self.refresh_public_key();
+    }
+
+    /// Refresh the read-only Public key row from the current private key.
+    fn refresh_public_key(&mut self) {
+        let public_key = self
+            .field(FieldKey::WireguardPrivateKey)
+            .and_then(Field::secret_value)
+            .and_then(|secret| WireguardPrivateKey::parse(secret.expose()))
+            .map(|private| private.public_key().to_base64())
+            .unwrap_or_else(|| HIDDEN_PUBLIC_KEY.to_owned());
+        if let Some(field) = self
+            .fields
+            .iter_mut()
+            .find(|field| field.key == FieldKey::WireguardPublicKey)
+        {
+            field.set_read_only(public_key);
+        }
+    }
+
+    /// Build the WireGuard secrets edit from the form, when it has a WireGuard
+    /// section.
+    ///
+    /// Peer preshared keys are keyed by the peer's public-key text as typed;
+    /// an invalid key is reported by [`settings`](Self::settings) first.
+    #[must_use]
+    pub fn wireguard_secrets(&self) -> Option<WireguardSecretsEdit> {
+        if !self.has_wireguard() {
+            return None;
+        }
+        let new_private_key = self
+            .field(FieldKey::WireguardPrivateKey)
+            .and_then(Field::secret_value)
+            .and_then(|secret| WireguardPrivateKey::parse(secret.expose()));
+        let mut peer_psks = HashMap::new();
+        for index in 0..self.peer_count() {
+            let public_key = self
+                .text(FieldKey::Peer(index, PeerField::PublicKey))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            if let Some(psk) = self
+                .field(FieldKey::Peer(index, PeerField::PresharedKey))
+                .and_then(Field::secret_value)
+                .cloned()
+            {
+                peer_psks.insert(public_key, PskChange::Set(psk));
+            }
+        }
+        Some(WireguardSecretsEdit {
+            new_private_key,
+            peer_psks,
         })
     }
 
@@ -945,6 +1228,109 @@ impl Form<Navigate> {
                 ethernet.assigned_mac = parse_mac(text);
             }
             after.ethernet = Some(ethernet);
+        }
+
+        if let Some(before_wireguard) = &before.wireguard {
+            let mut wireguard = before_wireguard.clone();
+            if let Some(text) = self.text(FieldKey::WireguardListenPort) {
+                wireguard.listen_port = parse_optional_u16(
+                    text,
+                    FieldKey::WireguardListenPort,
+                    "listen port must be between 1 and 65535",
+                    &mut errors,
+                );
+            }
+            if let Some(text) = self.text(FieldKey::WireguardMtu) {
+                wireguard.mtu = parse_optional_u32(
+                    text,
+                    FieldKey::WireguardMtu,
+                    "MTU must be a whole number",
+                    &mut errors,
+                );
+            }
+            if let Some(text) = self.text(FieldKey::WireguardFwmark) {
+                wireguard.fwmark = parse_optional_u32(
+                    text,
+                    FieldKey::WireguardFwmark,
+                    "fwmark must be a whole number",
+                    &mut errors,
+                );
+            }
+
+            let mut peers = Vec::new();
+            for index in 0..self.peer_count() {
+                let public_key = WireguardKey::parse(
+                    self.text(FieldKey::Peer(index, PeerField::PublicKey))
+                        .unwrap_or_default(),
+                );
+                let Some(public_key) = public_key else {
+                    errors.push(FormError::new(
+                        FieldKey::Peer(index, PeerField::PublicKey),
+                        "public key must be a base64-encoded 32-byte key",
+                    ));
+                    continue;
+                };
+                let endpoint = self
+                    .text(FieldKey::Peer(index, PeerField::Endpoint))
+                    .and_then(non_empty);
+                let allowed_ips = match parse_allowed_ips(
+                    self.text(FieldKey::Peer(index, PeerField::AllowedIps))
+                        .unwrap_or_default(),
+                ) {
+                    Ok(allowed_ips) => allowed_ips,
+                    Err(message) => {
+                        errors.push(FormError::new(
+                            FieldKey::Peer(index, PeerField::AllowedIps),
+                            message,
+                        ));
+                        Vec::new()
+                    }
+                };
+                let keepalive = self
+                    .text(FieldKey::Peer(index, PeerField::Keepalive))
+                    .map(|text| {
+                        parse_optional_u16(
+                            text,
+                            FieldKey::Peer(index, PeerField::Keepalive),
+                            "keepalive must be between 0 and 65535",
+                            &mut errors,
+                        )
+                    })
+                    .unwrap_or_default();
+                if let Some(secret) = self
+                    .field(FieldKey::Peer(index, PeerField::PresharedKey))
+                    .and_then(Field::secret_value)
+                    && WireguardKey::parse(secret.expose()).is_none()
+                {
+                    errors.push(FormError::new(
+                        FieldKey::Peer(index, PeerField::PresharedKey),
+                        "preshared key must be a base64-encoded 32-byte key",
+                    ));
+                }
+                let preshared_key_flags = before_wireguard
+                    .peers
+                    .get(index)
+                    .map_or(PskFlags::default(), |peer| peer.preshared_key_flags);
+                peers.push(WireguardPeer {
+                    public_key,
+                    endpoint,
+                    allowed_ips,
+                    persistent_keepalive: keepalive,
+                    preshared_key_flags,
+                });
+            }
+            wireguard.peers = peers;
+            if let Some(secret) = self
+                .field(FieldKey::WireguardPrivateKey)
+                .and_then(Field::secret_value)
+                && WireguardPrivateKey::parse(secret.expose()).is_none()
+            {
+                errors.push(FormError::new(
+                    FieldKey::WireguardPrivateKey,
+                    "private key must be a base64-encoded 32-byte key",
+                ));
+            }
+            after.wireguard = Some(wireguard);
         }
 
         self.build_ip(
@@ -1073,11 +1459,15 @@ impl Form<EditField> {
                 }
             }
         }
-        Form {
+        let mut form = Form {
             fields,
             cursor: self.cursor,
             state: Navigate,
-        }
+            peers_changed: self.peers_changed,
+        };
+        // A private key typed into the buffer changes the derived public key.
+        form.refresh_public_key();
+        form
     }
 
     /// Drop the buffer and return to navigation with the old value.
@@ -1087,6 +1477,7 @@ impl Form<EditField> {
             fields: self.fields,
             cursor: self.cursor,
             state: Navigate,
+            peers_changed: self.peers_changed,
         }
     }
 }
@@ -1136,7 +1527,7 @@ impl<S> Form<S> {
 
     #[must_use]
     pub fn changed(&self) -> bool {
-        self.fields.iter().any(Field::changed)
+        self.peers_changed || self.fields.iter().any(Field::changed)
     }
 
     pub fn clear_errors(&mut self) {
@@ -1349,6 +1740,45 @@ impl FormState {
         }
     }
 
+    /// The WireGuard secrets edit, if the profile has a WireGuard section.
+    #[must_use]
+    pub fn wireguard_secrets(&self) -> Option<WireguardSecretsEdit> {
+        match self {
+            Self::Navigate(form) => form.wireguard_secrets(),
+            Self::Edit(_) => None,
+        }
+    }
+
+    /// Whether this form edits a WireGuard profile.
+    #[must_use]
+    pub fn has_wireguard(&self) -> bool {
+        self.fields()
+            .iter()
+            .any(|field| matches!(field.key, FieldKey::WireguardPrivateKey))
+    }
+
+    /// Append an empty peer section (WireGuard profiles only).
+    pub fn add_peer(&mut self) {
+        if let Self::Navigate(form) = self {
+            form.add_peer();
+        }
+    }
+
+    /// Remove the peer under the cursor; returns its index.
+    pub fn remove_peer(&mut self) -> Option<usize> {
+        match self {
+            Self::Navigate(form) => form.remove_peer(),
+            Self::Edit(_) => None,
+        }
+    }
+
+    /// Generate a private key into the Private key field.
+    pub fn generate_key(&mut self) {
+        if let Self::Navigate(form) = self {
+            form.generate_key();
+        }
+    }
+
     pub fn changed(&self) -> bool {
         match self {
             Self::Navigate(form) => form.changed(),
@@ -1369,6 +1799,7 @@ fn empty_form() -> Form<Navigate> {
         fields: Vec::new(),
         cursor: 0,
         state: Navigate,
+        peers_changed: false,
     }
 }
 
@@ -1452,6 +1883,8 @@ pub struct ProfileEditor<S> {
     form: FormState,
     return_to: Browse,
     close_armed: bool,
+    /// The peer index a second `remove_peer` would delete.
+    remove_armed: Option<usize>,
 }
 
 impl ProfileEditor<Existing> {
@@ -1469,6 +1902,7 @@ impl ProfileEditor<Existing> {
             form,
             return_to,
             close_armed: false,
+            remove_armed: None,
         }
     }
 
@@ -1490,7 +1924,7 @@ impl ProfileEditor<Existing> {
     pub fn prepare_save(&mut self) -> Result<PreparedSave, SaveError> {
         let uuid = self.state.uuid;
         let original = self.state.original.clone();
-        self.finish_save(&original, uuid, |_| {})
+        self.finish_save(&original, uuid, false, |_| {})
     }
 }
 
@@ -1506,6 +1940,9 @@ impl ProfileEditor<New> {
         // template itself is open, so these are the form's initial values.
         form.set_choice_initial(FieldKey::SecurityKeyMgmt, 1);
         form.set_choice_initial(FieldKey::SecurityStorage, 0);
+        if kind == NewProfileKind::Wireguard {
+            form.set_hint(FieldKey::WireguardPrivateKey, "ctrl+g to generate");
+        }
         Self {
             state: New {
                 kind,
@@ -1516,6 +1953,7 @@ impl ProfileEditor<New> {
             form: FormState::Navigate(form),
             return_to,
             close_armed: false,
+            remove_armed: None,
         }
     }
 
@@ -1526,17 +1964,22 @@ impl ProfileEditor<New> {
 
     /// Build, validate and turn the form into the map to create.
     ///
-    /// An empty name falls back to the Wi-Fi SSID; anything else is a field
-    /// error, reported the same way as in edit mode.
+    /// An empty name falls back to the Wi-Fi SSID (or the interface name for a
+    /// WireGuard profile); anything else is a field error, reported the same
+    /// way as in edit mode. A new WireGuard profile must carry a private key.
     pub fn prepare_save(&mut self) -> Result<PreparedSave, SaveError> {
         let uuid = self.state.uuid;
         let template = self.state.template.clone();
-        self.finish_save(&template, uuid, |settings| {
-            if settings.connection.id.trim().is_empty()
-                && let Some(wireless) = &settings.wireless
-                && !wireless.ssid.is_empty()
-            {
-                settings.connection.id = String::from_utf8_lossy(&wireless.ssid).into_owned();
+        let require_private_key = self.kind() == NewProfileKind::Wireguard;
+        self.finish_save(&template, uuid, require_private_key, |settings| {
+            if settings.connection.id.trim().is_empty() {
+                if let Some(wireless) = &settings.wireless
+                    && !wireless.ssid.is_empty()
+                {
+                    settings.connection.id = String::from_utf8_lossy(&wireless.ssid).into_owned();
+                } else if let Some(interface) = &settings.connection.interface_name {
+                    settings.connection.id = interface.clone();
+                }
             }
         })
     }
@@ -1641,6 +2084,47 @@ impl<S> ProfileEditor<S> {
         self.close_armed = false;
     }
 
+    /// Whether the form edits a WireGuard profile.
+    #[must_use]
+    pub fn has_wireguard(&self) -> bool {
+        self.form.has_wireguard()
+    }
+
+    /// The peer index a second `remove_peer` would delete.
+    #[must_use]
+    pub fn remove_armed(&self) -> Option<usize> {
+        self.remove_armed
+    }
+
+    pub fn arm_remove(&mut self, index: usize) {
+        self.remove_armed = Some(index);
+    }
+
+    pub fn disarm_remove(&mut self) {
+        self.remove_armed = None;
+    }
+
+    /// Append an empty peer section (WireGuard profiles only).
+    pub fn add_peer(&mut self) {
+        self.disarm_close();
+        self.disarm_remove();
+        self.form.add_peer();
+    }
+
+    /// Remove the peer under the cursor; returns its index.
+    pub fn remove_peer(&mut self) -> Option<usize> {
+        self.disarm_close();
+        self.disarm_remove();
+        self.form.remove_peer()
+    }
+
+    /// Generate a private key into the Private key field.
+    pub fn generate_key(&mut self) {
+        self.disarm_close();
+        self.disarm_remove();
+        self.form.generate_key();
+    }
+
     /// Move the cursor to a field by key.
     pub fn set_cursor(&mut self, key: FieldKey) {
         self.disarm_close();
@@ -1718,6 +2202,7 @@ impl<S> ProfileEditor<S> {
         &mut self,
         original: &RawSettings,
         uuid: Uuid,
+        require_private_key: bool,
         adjust: impl FnOnce(&mut ProfileSettings),
     ) -> Result<PreparedSave, SaveError> {
         self.disarm_close();
@@ -1730,21 +2215,37 @@ impl<S> ProfileEditor<S> {
         };
         adjust(&mut settings);
         let security = self.form.security_edit();
-        let valid: ValidProfile =
-            match profile::validate(&self.before, &settings, security.as_ref()) {
-                Ok(valid) => valid,
-                Err(errors) => {
-                    let errors = errors
-                        .into_iter()
-                        .filter_map(|error| {
-                            FieldKey::from_settings_key(&error.field)
-                                .map(|key| FormError::new(key, error.message))
-                        })
-                        .collect::<Vec<_>>();
-                    self.form.set_errors(&errors);
-                    return Err(SaveError);
-                }
-            };
+        let wireguard = self.form.wireguard_secrets();
+        if require_private_key
+            && wireguard
+                .as_ref()
+                .is_none_or(|edit| edit.new_private_key.is_none())
+        {
+            self.form.set_errors(&[FormError::new(
+                FieldKey::WireguardPrivateKey,
+                "a private key is required (ctrl+g to generate one)",
+            )]);
+            return Err(SaveError);
+        }
+        let valid: ValidProfile = match profile::validate(
+            &self.before,
+            &settings,
+            security.as_ref(),
+            wireguard.as_ref(),
+        ) {
+            Ok(valid) => valid,
+            Err(errors) => {
+                let errors = errors
+                    .into_iter()
+                    .filter_map(|error| {
+                        FieldKey::from_settings_key(&error.field)
+                            .map(|key| FormError::new(key, error.message))
+                    })
+                    .collect::<Vec<_>>();
+                self.form.set_errors(&errors);
+                return Err(SaveError);
+            }
+        };
         let map = profile::edit_to_map(original, &self.before, &valid);
         let wallet = wallet_change(&self.before, security.as_ref());
         Ok(PreparedSave {
@@ -1896,6 +2397,69 @@ struct IpKeys {
     search: FieldKey,
     routes: FieldKey,
     ignore_auto_dns: FieldKey,
+}
+
+/// The five fields of one WireGuard peer section.
+fn peer_fields(index: usize, peer: &WireguardPeer) -> Vec<Field> {
+    let section = Section::Peer(index);
+    vec![
+        Field::text(
+            FieldKey::Peer(index, PeerField::PublicKey),
+            "Public key",
+            section,
+            peer.public_key.to_base64(),
+        ),
+        Field::text(
+            FieldKey::Peer(index, PeerField::Endpoint),
+            "Endpoint",
+            section,
+            peer.endpoint.clone().unwrap_or_default(),
+        ),
+        Field::text(
+            FieldKey::Peer(index, PeerField::AllowedIps),
+            "Allowed IPs",
+            section,
+            format_allowed_ips(&peer.allowed_ips),
+        ),
+        Field::text(
+            FieldKey::Peer(index, PeerField::Keepalive),
+            "Keepalive",
+            section,
+            peer.persistent_keepalive
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        ),
+        Field::secret(
+            FieldKey::Peer(index, PeerField::PresharedKey),
+            "Preshared key",
+            section,
+        ),
+    ]
+}
+
+/// Format allowed IPs as `10.99.0.0/24, fd99::/64`.
+#[must_use]
+pub fn format_allowed_ips(allowed_ips: &[IpNet]) -> String {
+    allowed_ips
+        .iter()
+        .map(IpNet::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parse `10.99.0.0/24, fd99::/64`, ignoring whitespace around entries.
+pub fn parse_allowed_ips(text: &str) -> Result<Vec<IpNet>, String> {
+    let mut allowed_ips = Vec::new();
+    for entry in text.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let net =
+            IpNet::parse(entry).ok_or_else(|| format!("'{entry}' must be an IPv4 or IPv6 CIDR"))?;
+        allowed_ips.push(net);
+    }
+    Ok(allowed_ips)
 }
 
 fn push_ip_fields<A: Copy + Display>(
@@ -2149,6 +2713,25 @@ fn parse_optional_u32(
         return None;
     }
     match text.parse::<u32>() {
+        Ok(value) => Some(value),
+        Err(_) => {
+            errors.push(FormError::new(key, message));
+            None
+        }
+    }
+}
+
+fn parse_optional_u16(
+    text: &str,
+    key: FieldKey,
+    message: &str,
+    errors: &mut Vec<FormError>,
+) -> Option<u16> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match text.parse::<u16>() {
         Ok(value) => Some(value),
         Err(_) => {
             errors.push(FormError::new(key, message));

@@ -12,13 +12,14 @@ use std::{
     sync::Mutex,
 };
 
-use nmrs::raw::zvariant::{OwnedValue, Str};
+use nmrs::raw::zvariant::{OwnedValue, Str, Value};
 use nmru::action::Secret;
 use nmru::nm::{
     AppError, BackendEvents, NetworkBackend, NewProfileKind, RawSettings, Snapshot, Target,
     profile::{
-        self, Band, IpAddress, IpMethod, IpRoute, KeyMgmt, MacSetting, ParseWarning,
-        ProfileSettings, PskStorage, SecurityEdit, SecurityMode,
+        self, Band, IpAddress, IpMethod, IpNet, IpRoute, KeyMgmt, MacSetting, ParseWarning,
+        ProfileSettings, PskChange, PskFlags, PskStorage, SecurityEdit, SecurityMode, WireguardKey,
+        WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
     },
 };
 use uuid::Uuid;
@@ -33,14 +34,20 @@ fn ethernet_fixture() -> (RawSettings, ProfileSettings) {
     (raw, model)
 }
 
+fn wireguard_fixture() -> (RawSettings, ProfileSettings) {
+    let raw = settings::load("wireguard.json");
+    let model = profile::parse(&raw).settings;
+    (raw, model)
+}
+
 fn write(raw: &RawSettings, before: &ProfileSettings, after: &ProfileSettings) -> RawSettings {
-    let valid = profile::validate(before, after, None).expect("edited model is valid");
+    let valid = profile::validate(before, after, None, None).expect("edited model is valid");
     profile::edit_to_map(raw, before, &valid)
 }
 
 /// Validate a model as both the "before" and "after" state.
 fn validate(settings: &ProfileSettings) -> Result<profile::ValidProfile, Vec<profile::FieldError>> {
-    profile::validate(settings, settings, None)
+    profile::validate(settings, settings, None, None)
 }
 
 fn flags(value: &OwnedValue) -> u32 {
@@ -81,8 +88,27 @@ fn open_fixture() -> (RawSettings, ProfileSettings) {
 
 /// Validate `edit` against `before` and write the result over `raw`.
 fn edit_security(raw: &RawSettings, before: &ProfileSettings, edit: &SecurityEdit) -> RawSettings {
-    let valid = profile::validate(before, before, Some(edit)).expect("security edit is valid");
+    let valid =
+        profile::validate(before, before, Some(edit), None).expect("security edit is valid");
     profile::edit_to_map(raw, before, &valid)
+}
+
+/// Validate `edit` against `before` and write the result over `raw`.
+fn edit_wireguard(
+    raw: &RawSettings,
+    before: &ProfileSettings,
+    edit: &WireguardSecretsEdit,
+) -> RawSettings {
+    let valid =
+        profile::validate(before, before, None, Some(edit)).expect("wireguard edit is valid");
+    profile::edit_to_map(raw, before, &valid)
+}
+
+fn peer_rows(map: &RawSettings) -> Vec<HashMap<String, OwnedValue>> {
+    Vec::<HashMap<String, OwnedValue>>::try_from(
+        map["wireguard"]["peers"].try_clone().expect("clone peers"),
+    )
+    .expect("peer rows")
 }
 
 fn text(value: &OwnedValue) -> String {
@@ -104,6 +130,51 @@ fn address_rows(value: &OwnedValue) -> Vec<(String, u32)> {
             )
         })
         .collect()
+}
+
+/// A `wireguard` section from `(key, value)` pairs, wrapped in a raw map.
+fn wireguard_map(entries: Vec<(&str, OwnedValue)>) -> RawSettings {
+    let section = entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect::<HashMap<_, _>>();
+    RawSettings::from([("wireguard".to_owned(), section)])
+}
+
+/// A `wireguard` section with an optional `private-key` and the given peer
+/// `(public-key, preshared-key)` rows.
+fn wireguard_with_secrets(
+    private_key: Option<&str>,
+    peers: &[(&str, Option<&str>)],
+) -> RawSettings {
+    let mut entries = vec![("peers".to_owned(), peers_value(peers))];
+    if let Some(private_key) = private_key {
+        entries.push(("private-key".to_owned(), owned_str(private_key)));
+    }
+    RawSettings::from([("wireguard".to_owned(), entries.into_iter().collect())])
+}
+
+/// A `wireguard.peers` value from `(public-key, preshared-key)` rows.
+fn peers_value(peers: &[(&str, Option<&str>)]) -> OwnedValue {
+    let rows: Vec<HashMap<String, Value<'static>>> = peers
+        .iter()
+        .map(|(public_key, psk)| {
+            let mut row = HashMap::new();
+            row.insert(
+                "public-key".to_owned(),
+                Value::from((*public_key).to_owned()),
+            );
+            if let Some(psk) = psk {
+                row.insert("preshared-key".to_owned(), Value::from((*psk).to_owned()));
+            }
+            row
+        })
+        .collect();
+    OwnedValue::try_from(Value::from(rows)).expect("peers value")
+}
+
+fn owned_str(value: &str) -> OwnedValue {
+    OwnedValue::from(Str::from(value))
 }
 
 // ---------------------------------------------------------------------------
@@ -189,6 +260,59 @@ fn parses_wifi_hidden_sae_profile() {
     assert_eq!(model.ipv4.method, IpMethod::Auto);
     assert_eq!(model.ipv4.dns, vec!["192.168.1.53".to_owned()]);
     assert_eq!(model.ipv6.method, IpMethod::Disabled);
+}
+
+#[test]
+fn parses_wireguard_profile() {
+    let (_, model) = wireguard_fixture();
+
+    assert_eq!(model.connection.id, "nmru-fixture-wg");
+    assert_eq!(
+        model.connection.interface_name.as_deref(),
+        Some("nmrufxwg0")
+    );
+    assert_eq!(model.connection.autoconnect, Some(false));
+
+    let wireguard = model.wireguard.as_ref().expect("wireguard section");
+    assert_eq!(wireguard.listen_port, Some(51820));
+    assert_eq!(wireguard.mtu, Some(1380));
+    assert_eq!(wireguard.fwmark, None);
+    assert_eq!(wireguard.private_key_flags.storage, PskStorage::System);
+
+    assert_eq!(wireguard.peers.len(), 1);
+    let peer = &wireguard.peers[0];
+    assert_eq!(
+        peer.public_key.to_base64(),
+        "p2ok52B11srW/f4XwxU6HBqzgh3b3UE5Cs/s53B3/Fk="
+    );
+    assert_eq!(peer.endpoint.as_deref(), Some("192.0.2.10:51820"));
+    assert_eq!(
+        peer.allowed_ips,
+        vec![
+            IpNet::V4(Ipv4Addr::new(10, 99, 0, 0), 24),
+            IpNet::V6("fd99::".parse().unwrap(), 64),
+        ]
+    );
+    assert_eq!(peer.persistent_keepalive, Some(25));
+    assert_eq!(peer.preshared_key_flags.storage, PskStorage::System);
+
+    assert_eq!(model.ipv4.method, IpMethod::Manual);
+    assert_eq!(
+        model.ipv4.addresses,
+        vec![IpAddress {
+            address: Ipv4Addr::new(10, 99, 0, 2),
+            prefix: 24,
+        }]
+    );
+    assert_eq!(model.ipv4.dns, vec!["10.99.0.1".to_owned()]);
+    assert_eq!(model.ipv6.method, IpMethod::Manual);
+    assert_eq!(
+        model.ipv6.addresses,
+        vec![IpAddress {
+            address: "fd99::2".parse::<Ipv6Addr>().unwrap(),
+            prefix: 64,
+        }]
+    );
 }
 
 #[test]
@@ -333,13 +457,38 @@ fn new_profile_templates_have_exactly_the_expected_keys() {
     assert_eq!(uuid.get_version(), Some(uuid::Version::Random));
 }
 
+#[test]
+fn new_wireguard_template_has_exactly_the_expected_keys() {
+    let wireguard = profile::new_profile_template(NewProfileKind::Wireguard, Uuid::new_v4());
+    let mut sections: Vec<&str> = wireguard.keys().map(String::as_str).collect();
+    sections.sort_unstable();
+    assert_eq!(sections, ["connection", "ipv4", "ipv6", "wireguard"]);
+    assert_eq!(
+        section_keys(&wireguard["connection"]),
+        ["autoconnect", "id", "interface-name", "type", "uuid"]
+    );
+    assert!(section_keys(&wireguard["wireguard"]).is_empty());
+    assert_eq!(text(&wireguard["connection"]["type"]), "wireguard");
+    assert_eq!(text(&wireguard["connection"]["id"]), "");
+    assert_eq!(text(&wireguard["connection"]["interface-name"]), "wg0");
+    assert!(!bool::try_from(wireguard["connection"]["autoconnect"].try_clone().unwrap()).unwrap());
+    assert_eq!(text(&wireguard["ipv4"]["method"]), "manual");
+    assert_eq!(text(&wireguard["ipv6"]["method"]), "disabled");
+    let uuid = Uuid::parse_str(&text(&wireguard["connection"]["uuid"])).expect("template uuid");
+    assert_eq!(uuid.get_version(), Some(uuid::Version::Random));
+}
+
 // ---------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------
 
 #[test]
 fn validate_accepts_the_fixtures() {
-    for name in ["ethernet-static.json", "wifi-hidden-sae.json"] {
+    for name in [
+        "ethernet-static.json",
+        "wifi-hidden-sae.json",
+        "wireguard.json",
+    ] {
         let raw = settings::load(name);
         let model = profile::parse(&raw).settings;
         assert!(validate(&model).is_ok(), "fixture {name} should validate");
@@ -783,7 +932,7 @@ fn changing_storage_preserves_the_extra_psk_flag_bits() {
 // ---------------------------------------------------------------------------
 
 fn security_errors(model: &ProfileSettings, edit: &SecurityEdit) -> Vec<profile::FieldError> {
-    profile::validate(model, model, Some(edit)).expect_err("the edit should be rejected")
+    profile::validate(model, model, Some(edit), None).expect_err("the edit should be rejected")
 }
 
 #[test]
@@ -842,7 +991,7 @@ fn switching_to_ask_or_open_needs_no_password() {
             new_psk: None,
         };
         assert!(
-            profile::validate(&model, &model, Some(&edit)).is_ok(),
+            profile::validate(&model, &model, Some(&edit), None).is_ok(),
             "{mode:?} with ask-every-time should not need a password"
         );
     }
@@ -857,7 +1006,7 @@ fn an_unchanged_mode_and_storage_needs_no_password() {
         new_psk: None,
     };
 
-    assert!(profile::validate(&model, &model, Some(&edit)).is_ok());
+    assert!(profile::validate(&model, &model, Some(&edit), None).is_ok());
 }
 
 #[test]
@@ -869,7 +1018,7 @@ fn a_new_password_must_be_8_to_63_characters_or_64_hex_digits() {
             storage: PskStorage::Wallet,
             new_psk: Some(Secret::new(psk.to_owned())),
         };
-        profile::validate(&model, &model, Some(&edit))
+        profile::validate(&model, &model, Some(&edit), None)
     };
 
     assert!(check("1234567").is_err(), "seven characters is too short");
@@ -884,6 +1033,299 @@ fn a_new_password_must_be_8_to_63_characters_or_64_hex_digits() {
         "64 non-hex digits are too long"
     );
     assert!(check(&"a".repeat(65)).is_err(), "65 characters is too long");
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard edit to map
+// ---------------------------------------------------------------------------
+
+#[test]
+fn changing_a_peers_endpoint_updates_only_that_key() {
+    let (raw, model) = wireguard_fixture();
+    let mut edited = model.clone();
+    edited.wireguard.as_mut().unwrap().peers[0].endpoint = Some("198.51.100.7:51820".to_owned());
+
+    let out = write(&raw, &model, &edited);
+    let rows = peer_rows(&out);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(text(&rows[0]["endpoint"]), "198.51.100.7:51820");
+    // Every other key of the dict is preserved.
+    assert_eq!(
+        text(&rows[0]["public-key"]),
+        "p2ok52B11srW/f4XwxU6HBqzgh3b3UE5Cs/s53B3/Fk="
+    );
+    assert_eq!(
+        string_list(&rows[0]["allowed-ips"]),
+        vec!["10.99.0.0/24".to_owned(), "fd99::/64".to_owned()]
+    );
+    assert_eq!(flags(&rows[0]["preshared-key-flags"]), 0);
+    assert_eq!(
+        u32::try_from(rows[0]["persistent-keepalive"].try_clone().unwrap()).unwrap(),
+        25
+    );
+    // The rest of the wireguard section is untouched.
+    assert_eq!(
+        out["wireguard"]["listen-port"],
+        raw["wireguard"]["listen-port"]
+    );
+    assert_eq!(out["wireguard"]["mtu"], raw["wireguard"]["mtu"]);
+}
+
+#[test]
+fn adding_a_peer_appends_its_dict() {
+    let (raw, model) = wireguard_fixture();
+    let mut edited = model.clone();
+    edited
+        .wireguard
+        .as_mut()
+        .unwrap()
+        .peers
+        .push(WireguardPeer {
+            public_key: WireguardKey::parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
+                .unwrap(),
+            endpoint: Some("203.0.113.9:51820".to_owned()),
+            allowed_ips: vec![IpNet::V4(Ipv4Addr::new(10, 100, 0, 0), 24)],
+            persistent_keepalive: Some(10),
+            preshared_key_flags: PskFlags::default(),
+        });
+
+    let out = write(&raw, &model, &edited);
+    let rows = peer_rows(&out);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        text(&rows[1]["public-key"]),
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    );
+    assert_eq!(text(&rows[1]["endpoint"]), "203.0.113.9:51820");
+    assert_eq!(string_list(&rows[1]["allowed-ips"]), vec!["10.100.0.0/24"]);
+    assert_eq!(flags(&rows[1]["preshared-key-flags"]), 0);
+}
+
+#[test]
+fn removing_the_peer_writes_an_empty_array() {
+    let (raw, model) = wireguard_fixture();
+    let mut edited = model.clone();
+    edited.wireguard.as_mut().unwrap().peers.clear();
+
+    let out = write(&raw, &model, &edited);
+    assert!(peer_rows(&out).is_empty());
+}
+
+#[test]
+fn a_new_private_key_writes_private_key() {
+    let (raw, model) = wireguard_fixture();
+    let edit = WireguardSecretsEdit {
+        new_private_key: WireguardPrivateKey::parse("dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo="),
+        peer_psks: HashMap::new(),
+    };
+
+    let out = edit_wireguard(&raw, &model, &edit);
+    assert_eq!(
+        text(&out["wireguard"]["private-key"]),
+        "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo="
+    );
+    // System storage (value 0) is written alongside the key.
+    assert_eq!(flags(&out["wireguard"]["private-key-flags"]), 0);
+    // Peers are untouched.
+    assert_eq!(out["wireguard"]["peers"], raw["wireguard"]["peers"]);
+}
+
+#[test]
+fn setting_a_peer_psk_writes_it_in_that_dict() {
+    let (raw, model) = wireguard_fixture();
+    let edit = WireguardSecretsEdit {
+        new_private_key: None,
+        peer_psks: HashMap::from([(
+            "p2ok52B11srW/f4XwxU6HBqzgh3b3UE5Cs/s53B3/Fk=".to_owned(),
+            PskChange::Set(Secret::new(
+                "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=".to_owned(),
+            )),
+        )]),
+    };
+
+    let out = edit_wireguard(&raw, &model, &edit);
+    let rows = peer_rows(&out);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        text(&rows[0]["preshared-key"]),
+        "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s="
+    );
+    assert_eq!(flags(&rows[0]["preshared-key-flags"]), 0);
+    assert!(!out["wireguard"].contains_key("private-key"));
+}
+
+#[test]
+fn unchanged_wireguard_model_produces_the_original_map() {
+    let (raw, model) = wireguard_fixture();
+    let out = write(&raw, &model, &model);
+    assert_eq!(out, raw);
+}
+
+// ---------------------------------------------------------------------------
+// Secret merging
+// ---------------------------------------------------------------------------
+
+const PEER_KEY: &str = "p2ok52B11srW/f4XwxU6HBqzgh3b3UE5Cs/s53B3/Fk=";
+const OTHER_KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+const PRIVATE_OLD: &str = "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=";
+const PRIVATE_NEW: &str = "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=";
+const PSK_OLD: &str = "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s=";
+const PSK_NEW: &str = "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=";
+
+#[test]
+fn merge_keeps_a_new_peer_psk_and_restores_the_private_key() {
+    // The editor wrote a peer PSK but no private key; NetworkManager would
+    // otherwise replace the whole `wireguard` secret set and drop the key.
+    let mut map = wireguard_with_secrets(None, &[(PEER_KEY, Some(PSK_NEW))]);
+    let current = wireguard_with_secrets(Some(PRIVATE_OLD), &[(PEER_KEY, Some(PSK_OLD))]);
+
+    profile::merge_current_secrets(&mut map, "wireguard", &current);
+
+    let rows = peer_rows(&map);
+    assert_eq!(text(&rows[0]["preshared-key"]), PSK_NEW);
+    assert_eq!(text(&map["wireguard"]["private-key"]), PRIVATE_OLD);
+}
+
+#[test]
+fn merge_gives_a_map_peer_the_current_preshared_key() {
+    // The editor wrote a new private key and lists the peer without a PSK.
+    let mut map = wireguard_with_secrets(Some(PRIVATE_NEW), &[(PEER_KEY, None)]);
+    let current = wireguard_with_secrets(Some(PRIVATE_OLD), &[(PEER_KEY, Some(PSK_OLD))]);
+
+    profile::merge_current_secrets(&mut map, "wireguard", &current);
+
+    assert_eq!(text(&map["wireguard"]["private-key"]), PRIVATE_NEW);
+    let rows = peer_rows(&map);
+    assert_eq!(text(&rows[0]["preshared-key"]), PSK_OLD);
+}
+
+#[test]
+fn merge_leaves_a_peer_that_is_not_current_empty() {
+    let mut map = wireguard_with_secrets(Some(PRIVATE_NEW), &[(OTHER_KEY, None)]);
+    let current = wireguard_with_secrets(Some(PRIVATE_OLD), &[(PEER_KEY, Some(PSK_OLD))]);
+
+    profile::merge_current_secrets(&mut map, "wireguard", &current);
+
+    let rows = peer_rows(&map);
+    assert!(!rows[0].contains_key("preshared-key"));
+}
+
+#[test]
+fn merge_does_nothing_without_a_map_secret() {
+    let mut map = wireguard_map(vec![("listen-port", OwnedValue::from(51820_u32))]);
+    let before = map.clone();
+    let current = wireguard_with_secrets(Some(PRIVATE_OLD), &[(PEER_KEY, Some(PSK_OLD))]);
+
+    profile::merge_current_secrets(&mut map, "wireguard", &current);
+
+    assert_eq!(map, before);
+}
+
+#[test]
+fn settings_with_secrets_lists_only_settings_that_write_one() {
+    let plain = wireguard_map(vec![("listen-port", OwnedValue::from(51820_u32))]);
+    assert!(profile::settings_with_secrets(&plain).is_empty());
+
+    let with_key = wireguard_with_secrets(Some(PRIVATE_NEW), &[(PEER_KEY, None)]);
+    assert_eq!(profile::settings_with_secrets(&with_key), vec!["wireguard"]);
+
+    let with_psk = wireguard_with_secrets(None, &[(PEER_KEY, Some(PSK_NEW))]);
+    assert_eq!(profile::settings_with_secrets(&with_psk), vec!["wireguard"]);
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard keys
+// ---------------------------------------------------------------------------
+
+fn hex(text: &str) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    for (index, chunk) in text.as_bytes().chunks(2).enumerate() {
+        bytes[index] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
+    }
+    bytes
+}
+
+#[test]
+fn public_key_derivation_matches_rfc7748_alice() {
+    // RFC 7748, section 6.1: Alice's private key and its public key, in hex.
+    let private = WireguardPrivateKey::from_bytes(hex(
+        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    ));
+    let public = private.public_key();
+    assert_eq!(
+        public.as_bytes(),
+        &hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    );
+    // The same key survives the base64 round trip the editor uses.
+    let secret = private.to_secret();
+    let reparsed = WireguardPrivateKey::parse(secret.expose()).unwrap();
+    assert_eq!(
+        reparsed.public_key().to_base64(),
+        "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
+    );
+}
+
+#[test]
+fn generated_private_key_is_a_32_byte_base64_string() {
+    let key = profile::generate_private_key();
+    let secret = key.to_secret();
+    assert_eq!(secret.expose().len(), 44);
+    let reparsed = WireguardPrivateKey::parse(secret.expose()).unwrap();
+    assert_eq!(reparsed.as_bytes(), key.as_bytes());
+}
+
+#[test]
+fn private_key_debug_output_is_redacted() {
+    let key = WireguardPrivateKey::parse("dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=").unwrap();
+    assert_eq!(format!("{key:?}"), "WireguardPrivateKey(***)");
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn validate_rejects_wireguard_mistakes() {
+    let (_, model) = wireguard_fixture();
+
+    // Interface name missing.
+    let mut broken = model.clone();
+    broken.connection.interface_name = None;
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"connection.interface-name"));
+
+    // Interface name too long.
+    let mut broken = model.clone();
+    broken.connection.interface_name = Some("a".repeat(16));
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"connection.interface-name"));
+
+    // Listen port 0.
+    let mut broken = model.clone();
+    broken.wireguard.as_mut().unwrap().listen_port = Some(0);
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"wireguard.listen-port"));
+
+    // Malformed endpoint.
+    let mut broken = model.clone();
+    broken.wireguard.as_mut().unwrap().peers[0].endpoint = Some("192.0.2.10".to_owned());
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"wireguard.peers.0.endpoint"));
+
+    // Two peers with the same public key.
+    let mut broken = model.clone();
+    let peer = broken.wireguard.as_ref().unwrap().peers[0].clone();
+    broken.wireguard.as_mut().unwrap().peers.push(peer);
+    assert!(
+        fields(&validate(&broken).unwrap_err())
+            .iter()
+            .any(|field| field.ends_with(".public-key"))
+    );
+}
+
+#[test]
+fn validate_accepts_bracketed_ipv6_endpoints() {
+    let (_, model) = wireguard_fixture();
+    let mut ok = model.clone();
+    ok.wireguard.as_mut().unwrap().peers[0].endpoint = Some("[2001:db8::1]:51820".to_owned());
+    assert!(validate(&ok).is_ok());
+    assert!(validate(&model).is_ok());
 }
 
 // ---------------------------------------------------------------------------

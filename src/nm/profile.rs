@@ -20,12 +20,16 @@
 
 use std::{
     collections::HashMap,
+    fmt,
     net::{Ipv4Addr, Ipv6Addr},
     str::FromStr,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nmrs::raw::zvariant::{OwnedValue, Str, Value};
 use uuid::Uuid;
+use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use crate::action::Secret;
 
@@ -38,6 +42,7 @@ const WIRELESS_SECURITY: &str = "802-11-wireless-security";
 /// The `802-11-wireless.security` key that points at the security setting.
 const WIRELESS_SECURITY_REF: &str = "security";
 const ETHERNET: &str = "802-3-ethernet";
+const WIREGUARD: &str = "wireguard";
 const IPV4: &str = "ipv4";
 const IPV6: &str = "ipv6";
 
@@ -53,11 +58,12 @@ const MAC_TWIN: &str = "cloned-mac-address";
 pub enum NewProfileKind {
     Wifi,
     Ethernet,
+    Wireguard,
 }
 
 impl NewProfileKind {
     /// Every kind the chooser offers, in display order.
-    pub const ALL: [Self; 2] = [Self::Wifi, Self::Ethernet];
+    pub const ALL: [Self; 3] = [Self::Wifi, Self::Ethernet, Self::Wireguard];
 
     /// The `connection.type` value for this kind.
     #[must_use]
@@ -65,6 +71,7 @@ impl NewProfileKind {
         match self {
             Self::Wifi => WIRELESS,
             Self::Ethernet => ETHERNET,
+            Self::Wireguard => WIREGUARD,
         }
     }
 
@@ -74,6 +81,7 @@ impl NewProfileKind {
         match self {
             Self::Wifi => "Wi-Fi",
             Self::Ethernet => "Ethernet",
+            Self::Wireguard => "WireGuard",
         }
     }
 
@@ -98,8 +106,15 @@ pub fn new_profile_template(kind: NewProfileKind, uuid: Uuid) -> RawSettings {
     connection.insert("id".to_owned(), owned_str(""));
     connection.insert("uuid".to_owned(), owned_str(&uuid.to_string()));
     connection.insert("type".to_owned(), owned_str(kind.connection_type()));
-    // Autoconnect is on, which is also NetworkManager's default.
-    connection.insert("autoconnect".to_owned(), OwnedValue::from(true));
+    if kind == NewProfileKind::Wireguard {
+        // NetworkManager requires an interface name for WireGuard.
+        connection.insert("interface-name".to_owned(), owned_str("wg0"));
+        // WireGuard is brought up explicitly, not on every boot.
+        connection.insert("autoconnect".to_owned(), OwnedValue::from(false));
+    } else {
+        // Autoconnect is on, which is also NetworkManager's default.
+        connection.insert("autoconnect".to_owned(), OwnedValue::from(true));
+    }
 
     let mut map = RawSettings::new();
     map.insert(CONNECTION.to_owned(), connection);
@@ -113,15 +128,32 @@ pub fn new_profile_template(kind: NewProfileKind, uuid: Uuid) -> RawSettings {
         NewProfileKind::Ethernet => {
             map.insert(ETHERNET.to_owned(), HashMap::new());
         }
+        NewProfileKind::Wireguard => {
+            map.insert(WIREGUARD.to_owned(), HashMap::new());
+        }
     }
-    map.insert(IPV4.to_owned(), auto_method());
-    map.insert(IPV6.to_owned(), auto_method());
+    match kind {
+        // WireGuard addresses its peers statically; a new profile starts
+        // without one, on an IPv4-only manual configuration.
+        NewProfileKind::Wireguard => {
+            map.insert(IPV4.to_owned(), method("manual"));
+            map.insert(IPV6.to_owned(), method("disabled"));
+        }
+        _ => {
+            map.insert(IPV4.to_owned(), auto_method());
+            map.insert(IPV6.to_owned(), auto_method());
+        }
+    }
     map
 }
 
 /// The `ipv4`/`ipv6` section of a new profile: automatic addressing.
 fn auto_method() -> HashMap<String, OwnedValue> {
-    HashMap::from([("method".to_owned(), owned_str("auto"))])
+    method("auto")
+}
+
+fn method(value: &str) -> HashMap<String, OwnedValue> {
+    HashMap::from([("method".to_owned(), owned_str(value))])
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +167,7 @@ pub struct ProfileSettings {
     pub wireless: Option<WirelessSettings>,
     pub security: Option<WirelessSecurity>,
     pub ethernet: Option<EthernetSettings>,
+    pub wireguard: Option<WireguardSettings>,
     pub ipv4: IpSettings<Ipv4Addr>,
     pub ipv6: IpSettings<Ipv6Addr>,
 }
@@ -450,6 +483,203 @@ pub struct EthernetSettings {
     pub assigned_mac: Option<MacSetting>,
 }
 
+/// The `wireguard` section (secrets excluded).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WireguardSettings {
+    /// `listen-port`; `None` means NetworkManager's default.
+    pub listen_port: Option<u16>,
+    /// `mtu`; `None` means NetworkManager's default.
+    pub mtu: Option<u32>,
+    /// `fwmark`; `None` means unset.
+    pub fwmark: Option<u32>,
+    /// `private-key-flags`; where the private key is stored.
+    pub private_key_flags: PskFlags,
+    /// `peers` (`aa{sv}`).
+    pub peers: Vec<WireguardPeer>,
+}
+
+/// One entry of `wireguard.peers`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WireguardPeer {
+    /// `public-key`; NetworkManager matches peers by this key.
+    pub public_key: WireguardKey,
+    /// `endpoint`, `host:port` (IPv6 hosts in brackets).
+    pub endpoint: Option<String>,
+    /// `allowed-ips`; v4 and v6 CIDRs.
+    pub allowed_ips: Vec<IpNet>,
+    /// `persistent-keepalive`; `None` means NetworkManager's default.
+    pub persistent_keepalive: Option<u16>,
+    /// `preshared-key-flags`; where the preshared key is stored.
+    pub preshared_key_flags: PskFlags,
+}
+
+/// An IPv4 or IPv6 CIDR, used for WireGuard's `allowed-ips`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpNet {
+    V4(Ipv4Addr, u8),
+    V6(Ipv6Addr, u8),
+}
+
+impl IpNet {
+    /// Parse `ADDRESS/PREFIX`; the address decides the family.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let (address, prefix) = text.trim().split_once('/')?;
+        let prefix: u8 = prefix.trim().parse().ok()?;
+        if let Ok(address) = address.trim().parse::<Ipv4Addr>() {
+            return (prefix <= 32).then_some(Self::V4(address, prefix));
+        }
+        if let Ok(address) = address.trim().parse::<Ipv6Addr>() {
+            return (prefix <= 128).then_some(Self::V6(address, prefix));
+        }
+        None
+    }
+
+    /// Whether the prefix length fits its address family.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::V4(_, prefix) => *prefix <= 32,
+            Self::V6(_, prefix) => *prefix <= 128,
+        }
+    }
+}
+
+impl fmt::Display for IpNet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::V4(address, prefix) => write!(formatter, "{address}/{prefix}"),
+            Self::V6(address, prefix) => write!(formatter, "{address}/{prefix}"),
+        }
+    }
+}
+
+/// A WireGuard key: exactly 32 bytes, held as a base64 string on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireguardKey([u8; 32]);
+
+impl WireguardKey {
+    /// Every zero key; used as the peer default before a key is typed.
+    pub const ZERO: Self = Self([0; 32]);
+
+    /// Decode a base64 string that must be exactly 32 bytes.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes = STANDARD.decode(text.trim()).ok()?;
+        let bytes: [u8; 32] = bytes.try_into().ok()?;
+        Some(Self(bytes))
+    }
+
+    /// Wrap raw key bytes (for tests and key derivation).
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The raw key bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// The base64 string NetworkManager expects.
+    #[must_use]
+    pub fn to_base64(&self) -> String {
+        STANDARD.encode(self.0)
+    }
+}
+
+impl Default for WireguardKey {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl fmt::Display for WireguardKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.to_base64())
+    }
+}
+
+/// A WireGuard private key: exactly 32 bytes, wiped on drop and never printed.
+///
+/// This is deliberately a different type from [`WireguardKey`]: a private key
+/// must not be `Copy` (so it cannot be scattered around) nor `Display`, and
+/// its [`Debug`](fmt::Debug) is redacted. Only this type can derive the public
+/// key or hand out the base64 [`Secret`] written to the profile.
+#[derive(Clone)]
+pub struct WireguardPrivateKey(Zeroizing<[u8; 32]>);
+
+impl WireguardPrivateKey {
+    /// Wrap raw key bytes.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// Decode a base64 string that must be exactly 32 bytes.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let bytes = STANDARD.decode(text.trim()).ok()?;
+        let bytes: [u8; 32] = bytes.try_into().ok()?;
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// The raw key bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Derive the public key that belongs to this private key (RFC 7748).
+    #[must_use]
+    pub fn public_key(&self) -> WireguardKey {
+        let secret = StaticSecret::from(*self.0);
+        WireguardKey::from_bytes(*PublicKey::from(&secret).as_bytes())
+    }
+
+    /// The base64 form, for writing this key into a settings map.
+    #[must_use]
+    pub fn to_secret(&self) -> Secret {
+        Secret::new(STANDARD.encode(self.0.as_slice()))
+    }
+}
+
+impl fmt::Debug for WireguardPrivateKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WireguardPrivateKey(***)")
+    }
+}
+
+/// Generate a fresh x25519 private key from the operating system's CSPRNG.
+#[must_use]
+pub fn generate_private_key() -> WireguardPrivateKey {
+    WireguardPrivateKey::from_bytes(StaticSecret::random().to_bytes())
+}
+
+/// An edit to a WireGuard peer's preshared key.
+#[derive(Debug, Clone)]
+pub enum PskChange {
+    /// Leave the stored key alone.
+    Unchanged,
+    /// Write a new preshared key.
+    Set(Secret),
+}
+
+/// An edit to a profile's WireGuard secrets: the private key and the peers'
+/// preshared keys.
+///
+/// Secrets are deliberately *not* part of [`WireguardSettings`]: `GetSettings`
+/// never returns them, so a new secret can only be an editor input.
+#[derive(Debug, Clone, Default)]
+pub struct WireguardSecretsEdit {
+    /// A private key typed or generated in the editor; `None` keeps the
+    /// stored one.
+    pub new_private_key: Option<WireguardPrivateKey>,
+    /// Preshared-key changes, keyed by the peer's base64 public key.
+    pub peer_psks: HashMap<String, PskChange>,
+}
+
 /// The `ipv4` or `ipv6` section. `A` is [`Ipv4Addr`] or [`Ipv6Addr`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IpSettings<A> {
@@ -575,6 +805,9 @@ pub fn parse(raw: &RawSettings) -> ParsedProfile {
     let ethernet = raw
         .get(ETHERNET)
         .map(|section| parse_ethernet(section, &mut warnings));
+    let wireguard = raw
+        .get(WIREGUARD)
+        .map(|section| parse_wireguard(section, &mut warnings));
     let ipv4 = parse_ip::<Ipv4Addr>(raw.get(IPV4), IPV4, &mut warnings);
     let ipv6 = parse_ip::<Ipv6Addr>(raw.get(IPV6), IPV6, &mut warnings);
     ParsedProfile {
@@ -583,6 +816,7 @@ pub fn parse(raw: &RawSettings) -> ParsedProfile {
             wireless,
             security,
             ethernet,
+            wireguard,
             ipv4,
             ipv6,
         },
@@ -656,6 +890,107 @@ fn parse_ethernet(
     let mtu = take::<u32>(section, ETHERNET, "mtu", warnings);
     let assigned_mac = parse_assigned_mac(section, ETHERNET, warnings);
     EthernetSettings { mtu, assigned_mac }
+}
+
+fn parse_wireguard(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> WireguardSettings {
+    let listen_port = take::<u32>(section, WIREGUARD, "listen-port", warnings)
+        .and_then(|value| u16::try_from(value).ok());
+    let mtu = take::<u32>(section, WIREGUARD, "mtu", warnings);
+    let fwmark = take::<u32>(section, WIREGUARD, "fwmark", warnings);
+    let private_key_flags = take::<u32>(section, WIREGUARD, "private-key-flags", warnings)
+        .map(PskFlags::from_bits)
+        .unwrap_or_default();
+    let peers = parse_peers(section, warnings);
+    WireguardSettings {
+        listen_port,
+        mtu,
+        fwmark,
+        private_key_flags,
+        peers,
+    }
+}
+
+/// Decode the `peers` array (`aa{sv}`). A peer without a valid public key is
+/// dropped with a warning; unknown dict keys are kept in the raw map and
+/// restored by [`edit_to_map`].
+fn parse_peers(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> Vec<WireguardPeer> {
+    let Some(value) = section.get("peers") else {
+        return Vec::new();
+    };
+    let Some(rows) = decode::<Vec<HashMap<String, OwnedValue>>>(value) else {
+        warnings.push(ParseWarning {
+            section: WIREGUARD.to_owned(),
+            key: "peers".to_owned(),
+        });
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| parse_peer(row, warnings))
+        .collect()
+}
+
+fn parse_peer(
+    row: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> Option<WireguardPeer> {
+    let public_key = row
+        .get("public-key")
+        .and_then(decode::<String>)
+        .and_then(|value| {
+            let key = WireguardKey::parse(&value);
+            if key.is_none() {
+                warnings.push(ParseWarning {
+                    section: WIREGUARD.to_owned(),
+                    key: "public-key".to_owned(),
+                });
+            }
+            key
+        })?;
+    let endpoint = row
+        .get("endpoint")
+        .and_then(decode::<String>)
+        .filter(|value| !value.is_empty());
+    let allowed_ips = row
+        .get("allowed-ips")
+        .and_then(decode::<Vec<String>>)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let net = IpNet::parse(entry);
+                    if net.is_none() {
+                        warnings.push(ParseWarning {
+                            section: WIREGUARD.to_owned(),
+                            key: "allowed-ips".to_owned(),
+                        });
+                    }
+                    net
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let persistent_keepalive = row
+        .get("persistent-keepalive")
+        .and_then(decode::<u32>)
+        .and_then(|value| u16::try_from(value).ok());
+    let preshared_key_flags = row
+        .get("preshared-key-flags")
+        .and_then(decode::<u32>)
+        .map(PskFlags::from_bits)
+        .unwrap_or_default();
+    Some(WireguardPeer {
+        public_key,
+        endpoint,
+        allowed_ips,
+        persistent_keepalive,
+        preshared_key_flags,
+    })
 }
 
 /// Read the assigned MAC, preferring `assigned-mac-address` and falling back to
@@ -982,6 +1317,7 @@ impl FieldError {
 pub struct ValidProfile {
     settings: ProfileSettings,
     security: Option<SecurityEdit>,
+    wireguard: Option<WireguardSecretsEdit>,
 }
 
 impl ValidProfile {
@@ -995,6 +1331,12 @@ impl ValidProfile {
     #[must_use]
     pub fn security(&self) -> Option<&SecurityEdit> {
         self.security.as_ref()
+    }
+
+    /// The validated WireGuard secrets edit, when the editor changed one.
+    #[must_use]
+    pub fn wireguard(&self) -> Option<&WireguardSecretsEdit> {
+        self.wireguard.as_ref()
     }
 
     /// Consume the wrapper and return the settings.
@@ -1014,6 +1356,7 @@ pub fn validate(
     before: &ProfileSettings,
     after: &ProfileSettings,
     security: Option<&SecurityEdit>,
+    wireguard: Option<&WireguardSecretsEdit>,
 ) -> Result<ValidProfile, Vec<FieldError>> {
     let mut errors = Vec::new();
 
@@ -1048,6 +1391,10 @@ pub fn validate(
         );
     }
 
+    if after.wireguard.is_some() {
+        validate_wireguard(&mut errors, after);
+    }
+
     validate_ip(&mut errors, IPV4, &after.ipv4);
     validate_ip(&mut errors, IPV6, &after.ipv6);
 
@@ -1056,15 +1403,127 @@ pub fn validate(
         validate_security(&mut errors, before.security.as_ref(), security);
         settings.security = security.apply(before.security.as_ref());
     }
+    if let Some(wireguard) = wireguard {
+        validate_wireguard_secrets(&mut errors, after, wireguard);
+    }
 
     if errors.is_empty() {
         Ok(ValidProfile {
             settings,
             security: security.cloned(),
+            wireguard: wireguard.cloned(),
         })
     } else {
         Err(errors)
     }
+}
+
+/// Check the rules the WireGuard editor enforces on the model.
+fn validate_wireguard(errors: &mut Vec<FieldError>, after: &ProfileSettings) {
+    // NetworkManager requires an interface name for WireGuard; it must fit
+    // the kernel's `IFNAMSIZ` (15 characters) and cannot contain `/` or
+    // whitespace.
+    match after.connection.interface_name.as_deref() {
+        Some(name) if is_valid_interface_name(name) => {}
+        _ => errors.push(FieldError::new(
+            "connection.interface-name",
+            "WireGuard needs an interface name of 1 to 15 characters without '/' or whitespace",
+        )),
+    }
+
+    let wireguard = after.wireguard.as_ref().expect("checked by the caller");
+    if wireguard.listen_port == Some(0) {
+        errors.push(FieldError::new(
+            "wireguard.listen-port",
+            "listen port must be between 1 and 65535",
+        ));
+    }
+
+    for (index, peer) in wireguard.peers.iter().enumerate() {
+        if let Some(endpoint) = &peer.endpoint
+            && !is_valid_endpoint(endpoint)
+        {
+            errors.push(FieldError::new(
+                format!("wireguard.peers.{index}.endpoint"),
+                "endpoint must be host:port (IPv6 hosts in brackets) with port 1 to 65535",
+            ));
+        }
+        if peer.allowed_ips.iter().any(|net| !net.is_valid()) {
+            errors.push(FieldError::new(
+                format!("wireguard.peers.{index}.allowed-ips"),
+                "allowed IPs must be valid IPv4 or IPv6 CIDRs",
+            ));
+        }
+        for (left, right) in wireguard.peers.iter().enumerate().skip(index + 1) {
+            if peer.public_key == right.public_key {
+                errors.push(FieldError::new(
+                    format!("wireguard.peers.{left}.public-key"),
+                    "two peers cannot use the same public key",
+                ));
+            }
+        }
+    }
+}
+
+/// Check the base64 key lengths of one secrets edit.
+fn validate_wireguard_secrets(
+    errors: &mut Vec<FieldError>,
+    after: &ProfileSettings,
+    edit: &WireguardSecretsEdit,
+) {
+    // `WireguardPrivateKey` already guarantees a 32-byte key, so only the peer
+    // preshared keys, which arrive as raw editor input, need checking.
+    for (public_key, change) in &edit.peer_psks {
+        let Some(psk) = (match change {
+            PskChange::Set(psk) => Some(psk),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if WireguardKey::parse(psk.expose()).is_some() {
+            continue;
+        }
+        let index = after
+            .wireguard
+            .as_ref()
+            .and_then(|wireguard| {
+                wireguard
+                    .peers
+                    .iter()
+                    .position(|peer| &peer.public_key.to_base64() == public_key)
+            })
+            .unwrap_or(0);
+        errors.push(FieldError::new(
+            format!("wireguard.peers.{index}.preshared-key"),
+            "preshared key must be a base64-encoded 32-byte key",
+        ));
+    }
+}
+
+/// An interface name of 1–15 characters without `/` or whitespace.
+fn is_valid_interface_name(name: &str) -> bool {
+    (1..=15).contains(&name.chars().count())
+        && !name.contains('/')
+        && !name.chars().any(char::is_whitespace)
+}
+
+/// `host:port` with port 1–65535; IPv6 hosts are written `[addr]:port`.
+fn is_valid_endpoint(text: &str) -> bool {
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix('[') {
+        let Some((host, port)) = rest.split_once("]:") else {
+            return false;
+        };
+        return host.parse::<Ipv6Addr>().is_ok() && is_valid_port(port);
+    }
+    let Some((host, port)) = text.rsplit_once(':') else {
+        return false;
+    };
+    !host.is_empty() && host.parse::<Ipv6Addr>().is_err() && is_valid_port(port)
+}
+
+fn is_valid_port(text: &str) -> bool {
+    text.trim().parse::<u16>().is_ok_and(|port| port != 0)
 }
 
 /// Check the password rules for one security edit.
@@ -1206,6 +1665,13 @@ pub fn edit_to_map(
         &mut map,
         before.ethernet.as_ref(),
         settings.ethernet.as_ref(),
+    );
+    diff_wireguard(
+        &mut map,
+        original,
+        before.wireguard.as_ref(),
+        settings.wireguard.as_ref(),
+        after.wireguard(),
     );
     diff_ip(&mut map, IPV4, &before.ipv4, &settings.ipv4);
     diff_ip(&mut map, IPV6, &before.ipv6, &settings.ipv6);
@@ -1408,6 +1874,268 @@ fn diff_ethernet(
             after.assigned_mac.as_ref().map(mac_value),
         );
     }
+}
+
+fn diff_wireguard(
+    map: &mut RawSettings,
+    original: &RawSettings,
+    before: Option<&WireguardSettings>,
+    after: Option<&WireguardSettings>,
+    secrets: Option<&WireguardSecretsEdit>,
+) {
+    let Some(after) = after else {
+        for key in ["listen-port", "mtu", "fwmark", "private-key-flags", "peers"] {
+            remove_key(map, WIREGUARD, key);
+        }
+        return;
+    };
+
+    if before.and_then(|value| value.listen_port) != after.listen_port {
+        write_scalar(
+            map,
+            WIREGUARD,
+            "listen-port",
+            after
+                .listen_port
+                .map(|value| OwnedValue::from(u32::from(value))),
+        );
+    }
+    if before.and_then(|value| value.mtu) != after.mtu {
+        write_scalar(map, WIREGUARD, "mtu", after.mtu.map(OwnedValue::from));
+    }
+    if before.and_then(|value| value.fwmark) != after.fwmark {
+        write_scalar(map, WIREGUARD, "fwmark", after.fwmark.map(OwnedValue::from));
+    }
+
+    let private_key_flags_changed = before
+        .map_or(PskFlags::default(), |value| value.private_key_flags)
+        != after.private_key_flags;
+    let new_private_key = secrets.and_then(|secrets| secrets.new_private_key.as_ref());
+    // A new secret is written together with its `-flags`; a storage-only change
+    // rewrites the flags on its own.
+    if private_key_flags_changed || new_private_key.is_some() {
+        write_scalar(
+            map,
+            WIREGUARD,
+            "private-key-flags",
+            Some(OwnedValue::from(after.private_key_flags.to_bits())),
+        );
+    }
+    if let Some(key) = new_private_key
+        && after.private_key_flags.storage != PskStorage::AskEveryTime
+    {
+        // "Ask every time" keeps no key: NetworkManager asks the agent on
+        // activation instead.
+        let secret = key.to_secret();
+        write_string(map, WIREGUARD, "private-key", Some(secret.expose()));
+    }
+
+    let peer_secrets_changed = secrets.is_some_and(|secrets| {
+        secrets
+            .peer_psks
+            .values()
+            .any(|change| !matches!(change, PskChange::Unchanged))
+    });
+    if before.map(|value| value.peers.as_slice()) != Some(after.peers.as_slice())
+        || peer_secrets_changed
+    {
+        let peers = rebuild_peers(original, after, secrets);
+        write_scalar(map, WIREGUARD, "peers", Some(peers));
+    }
+}
+
+/// Rebuild the whole `peers` array: for each peer, start from the original
+/// dict with the same `public-key` so unknown keys survive, then overwrite the
+/// keys nmru models and apply the peer's preshared-key change.
+fn rebuild_peers(
+    original: &RawSettings,
+    after: &WireguardSettings,
+    secrets: Option<&WireguardSecretsEdit>,
+) -> OwnedValue {
+    let originals = original
+        .get(WIREGUARD)
+        .and_then(|section| section.get("peers"))
+        .and_then(decode::<Vec<HashMap<String, OwnedValue>>>)
+        .unwrap_or_default();
+
+    let rows: Vec<HashMap<String, Value<'static>>> = after
+        .peers
+        .iter()
+        .map(|peer| {
+            let public_key = peer.public_key.to_base64();
+            let existing = originals.iter().find(|row| {
+                row.get("public-key").and_then(decode::<String>) == Some(public_key.clone())
+            });
+            let mut row: HashMap<String, Value<'static>> = existing
+                .map(|existing| {
+                    existing
+                        .iter()
+                        .map(|(key, value)| (key.clone(), Value::from(value.clone())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            row.insert("public-key".to_owned(), Value::from(public_key.clone()));
+            row.insert(
+                "allowed-ips".to_owned(),
+                Value::from(
+                    peer.allowed_ips
+                        .iter()
+                        .map(IpNet::to_string)
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            match &peer.endpoint {
+                Some(endpoint) => {
+                    row.insert("endpoint".to_owned(), Value::from(endpoint.clone()));
+                }
+                None => {
+                    row.remove("endpoint");
+                }
+            }
+            match peer.persistent_keepalive {
+                Some(keepalive) => {
+                    row.insert(
+                        "persistent-keepalive".to_owned(),
+                        Value::from(u32::from(keepalive)),
+                    );
+                }
+                None => {
+                    row.remove("persistent-keepalive");
+                }
+            }
+            let change = secrets.and_then(|secrets| secrets.peer_psks.get(&public_key));
+            row.insert(
+                "preshared-key-flags".to_owned(),
+                Value::from(peer.preshared_key_flags.to_bits()),
+            );
+            match change {
+                Some(PskChange::Set(psk))
+                    if peer.preshared_key_flags.storage != PskStorage::AskEveryTime =>
+                {
+                    row.insert(
+                        "preshared-key".to_owned(),
+                        Value::from(psk.expose().to_owned()),
+                    );
+                }
+                Some(PskChange::Set(_)) => {
+                    // Ask every time: flags say so, no key in the profile.
+                    row.remove("preshared-key");
+                }
+                Some(PskChange::Unchanged) | None => {}
+            }
+            row
+        })
+        .collect();
+    owned(rows)
+}
+
+/// The settings in `map` that carry a secret and so may need
+/// [`merge_current_secrets`] before an `Update`.
+///
+/// A setting is listed only when the map actually writes one of its secrets:
+/// NetworkManager replaces a setting's secrets only when the update map
+/// contains one.
+#[must_use]
+pub fn settings_with_secrets(map: &RawSettings) -> Vec<&'static str> {
+    let mut settings = Vec::new();
+    if let Some(section) = map.get(WIREGUARD)
+        && (section.contains_key("private-key") || peers_carry_preshared_key(section))
+    {
+        settings.push(WIREGUARD);
+    }
+    if map
+        .get(WIRELESS_SECURITY)
+        .is_some_and(|section| section.contains_key("psk"))
+    {
+        settings.push(WIRELESS_SECURITY);
+    }
+    settings
+}
+
+/// Merge the secrets NetworkManager currently holds for `setting` back into an
+/// update `map`.
+///
+/// NetworkManager replaces *all* of a setting's secrets when an `Update` map
+/// carries any secret for that setting. So when the editor writes a new secret
+/// (a WireGuard private key or peer preshared key, or a Wi-Fi PSK), the other
+/// secrets of that setting have to be read with `GetSecrets` and copied into
+/// the map here, unless the map already writes them. `current` is the
+/// [`GetSecrets`](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Settings.Connection.html)
+/// reply, keyed by setting name.
+pub fn merge_current_secrets(map: &mut RawSettings, setting: &str, current: &RawSettings) {
+    let Some(current_section) = current.get(setting) else {
+        return;
+    };
+    let Some(map_section) = map.get_mut(setting) else {
+        return;
+    };
+    match setting {
+        WIREGUARD => {
+            if !map_section.contains_key("private-key") && !peers_carry_preshared_key(map_section) {
+                return;
+            }
+            if !map_section.contains_key("private-key")
+                && let Some(private_key) = current_section.get("private-key")
+            {
+                map_section.insert("private-key".to_owned(), private_key.clone());
+            }
+            merge_peer_preshared_keys(map_section, current_section);
+        }
+        WIRELESS_SECURITY => {
+            if !map_section.contains_key("psk") {
+                return;
+            }
+            if let Some(psk) = current_section.get("psk") {
+                map_section
+                    .entry("psk".to_owned())
+                    .or_insert_with(|| psk.clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether any peer dict in a `wireguard` section carries a `preshared-key`.
+fn peers_carry_preshared_key(section: &HashMap<String, OwnedValue>) -> bool {
+    section
+        .get("peers")
+        .and_then(decode::<Vec<HashMap<String, OwnedValue>>>)
+        .is_some_and(|peers| peers.iter().any(|peer| peer.contains_key("preshared-key")))
+}
+
+/// Copy the current preshared key into every map peer that lacks one, matching
+/// peers by `public-key`.
+fn merge_peer_preshared_keys(
+    map_section: &mut HashMap<String, OwnedValue>,
+    current_section: &HashMap<String, OwnedValue>,
+) {
+    let current_peers = current_section
+        .get("peers")
+        .and_then(decode::<Vec<HashMap<String, OwnedValue>>>)
+        .unwrap_or_default();
+    let Some(mut map_peers) = map_section
+        .get("peers")
+        .and_then(decode::<Vec<HashMap<String, OwnedValue>>>)
+    else {
+        return;
+    };
+    for peer in &mut map_peers {
+        if peer.contains_key("preshared-key") {
+            continue;
+        }
+        let Some(public_key) = peer.get("public-key").and_then(decode::<String>) else {
+            continue;
+        };
+        let Some(current_peer) = current_peers.iter().find(|row| {
+            row.get("public-key").and_then(decode::<String>).as_deref() == Some(public_key.as_str())
+        }) else {
+            continue;
+        };
+        if let Some(psk) = current_peer.get("preshared-key") {
+            peer.insert("preshared-key".to_owned(), psk.clone());
+        }
+    }
+    map_section.insert("peers".to_owned(), owned(map_peers));
 }
 
 fn diff_ip<A: IpFamily>(

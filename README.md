@@ -29,10 +29,10 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 - Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE), hidden-network joins,
   disconnect, forget, and saved-profile activation
 - A shared add/edit profile editor for hidden-network joins, saved-profile
-  renaming (`connection.id`), autoconnect, and Wi-Fi security (mode, password,
-  password storage)
-- Creating new Wi-Fi and Ethernet profiles from a minimal template, and deleting
-  a saved profile from its editor
+  renaming (`connection.id`), autoconnect, Wi-Fi security (mode, password,
+  password storage), and WireGuard (private key, interface, peers)
+- Creating new Wi-Fi, Ethernet and WireGuard profiles from a minimal template,
+  and deleting a saved profile from its editor
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -111,7 +111,7 @@ Names are case-insensitive. `--theme` overrides `ui.theme`.
 | `a` | Toggle autoconnect |
 | `R` | Edit the selected saved profile name |
 | `H` | Add a hidden Wi-Fi network |
-| `n` | New Wi-Fi or Ethernet profile |
+| `n` | New Wi-Fi, Ethernet or WireGuard profile |
 | `w` | Toggle the Wi-Fi radio |
 | `r` | Rescan Wi-Fi (cooldown-aware) |
 | `/` | Filter the current list |
@@ -129,12 +129,15 @@ marks it hidden, so the security choice is not shown. Edit works on the Saved
 tab and on a saved profile selected in any list.
 
 `n` opens a small chooser for a **new** profile: `w` picks Wi-Fi, `e` picks
-Ethernet, and `j` / `k` plus `Enter` choose the highlighted one. The create form
-is the same editor as above, opened over a minimal template. A new Wi-Fi profile
-starts as WPA2 with **System** password storage and an empty SSID; leave the name
-empty and the SSID is used as the connection name. Saving sends the profile to
-NetworkManager with `Settings.AddConnection`, and a wallet-owned password is
-stored in the Secret Service like any other. If a saved Wi-Fi profile already
+Ethernet, `g` picks WireGuard, and `j` / `k` plus `Enter` choose the highlighted
+one. The create form is the same editor as above, opened over a minimal
+template. A new Wi-Fi profile starts as WPA2 with **System** password storage
+and an empty SSID; leave the name empty and the SSID is used as the connection
+name. A new WireGuard profile starts on `wg0`, does not autoconnect, and needs
+an interface name, a private key (`Ctrl-g` generates one) and one IPv4 address;
+its name falls back to the interface name. Saving sends the profile to
+NetworkManager with `Settings.AddConnection`, and a wallet-owned Wi-Fi password
+is stored in the Secret Service like any other. If a saved Wi-Fi profile already
 uses the same SSID, nmru still creates the profile but warns that another
 profile uses it.
 
@@ -203,6 +206,33 @@ profile switches to Wallet or Ask every time (`psk-flags` 1 or 2). Switching
 back to System brings that old password back. This is known NetworkManager
 behaviour; nmru does not try to purge it.
 
+### Editing WireGuard profiles
+
+`R` on a saved WireGuard profile opens the same editor, with a **WireGuard**
+section and one **Peer N** section per peer. The WireGuard section has the
+private key, a read-only public key, the listen port, MTU and fwmark; each peer
+has its public key, endpoint, allowed IPs, keepalive and preshared key. The
+editor validates the interface name (1–15 characters, no `/` or whitespace),
+the listen port (1–65535), each endpoint (`host:port`, IPv6 hosts in brackets)
+and refuses two peers with the same public key; every key must be a
+base64-encoded 32-byte key.
+
+Private and preshared keys are secrets: `GetSettings` never returns them, so the
+fields start empty and an empty field means "unchanged". `Ctrl-g` on the Private
+key field generates a fresh x25519 key and fills in the derived public key;
+while a new private key is present the read-only Public key row shows it. A new
+peer is appended with `a`; `X` removes the peer under the cursor after a "press
+again to remove" confirmation. Saving rewrites `wireguard.peers` as a whole,
+copying every key nmru does not model from the peer with the same public key, so
+nothing unknown is lost. NetworkManager matches peers by public key, so changing
+a peer's public key makes it a new peer and its preshared key has to be entered
+again.
+
+New WireGuard secrets are written **System**-owned, and a profile that already
+stores one differently keeps its flags; the wallet for WireGuard keys comes
+later. Connected WireGuard profiles are activated and deactivated exactly like
+the other saved profiles.
+
 ### Configurable keys
 
 Key bindings live under `[keys.<context>]`. Each context has a fixed set of
@@ -235,9 +265,9 @@ always show the keys actually in effect.
 | `failed` | `retry` `close` |
 | `overlay` | `close` |
 | `in_flight` | `cancel` |
-| `chooser` | `move_down` `move_up` `wifi` `ethernet` `confirm` `cancel` |
+| `chooser` | `move_down` `move_up` `wifi` `ethernet` `wireguard` `confirm` `cancel` |
 | `editor` | `cycle_security_next` `cycle_security_prev` |
-| `form` | `next_field` `prev_field` `edit_field` `toggle` `cycle_next` `cycle_prev` `save` `delete` `close` `top` `bottom` |
+| `form` | `next_field` `prev_field` `edit_field` `toggle` `cycle_next` `cycle_prev` `generate_key` `add_peer` `remove_peer` `save` `delete` `close` `top` `bottom` |
 | `agent_prompt` | `toggle_remember` |
 
 If a user chord is also another command's default in the same context, the user

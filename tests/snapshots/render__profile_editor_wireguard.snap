@@ -1,0 +1,45 @@
+---
+source: tests/render.rs
+assertion_line: 260
+expression: "render(&app, 100, 40, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ Devices ────────────╮╭ 󰉉 Saved · not scanned ────────────────────────────────────────────────────╮
+│ ╭ Profile · nmru-fixture-wg ───────────────────────────────────────────────────────────────────╮󰄬│
+│ │── General ───────────────────────────────────────────────────────────────────────────────────│ │
+│─│   Name                  nmru-fixture-wg                                                      │ │
+│ │   Interface             nmrufxwg0                                                            │ │
+│ │   Autoconnect           off                                                                  │ │
+│ │   Priority              0                                                                    │ │
+│ │── WireGuard ─────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Private key                                                                                │ │
+│ │   Public key            (hidden; set a new private key to see it)                            │ │
+│ │   Listen port           51820                                                                │ │
+│ │   MTU                   1380                                                                 │ │
+│ │   Fwmark                                                                                     │ │
+│ │── Peer 1 ────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Public key            p2ok52B11srW/f4XwxU6HBqzgh3b3UE5Cs/s53B3/Fk=                         │ │
+│ │   Endpoint              192.0.2.10:51820                                                     │ │
+│ │   Allowed IPs           10.99.0.0/24, fd99::/64                                              │ │
+│ │   Keepalive             25                                                                   │ │
+│ │   Preshared key                                                                              │ │
+│ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                                               │ │
+│ │   Addresses             10.99.0.2/24                                                         │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                   10.99.0.1                                                            │ │
+│ │   Search domains                                                                             │ │
+│ │   Routes                                                                                     │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
+│ │   Method                manual                                                               │ │
+│ │   Addresses             fd99::2/64                                                           │ │
+│ │   Gateway                                                                                    │ │
+│ │   DNS                                                                                        │ │
+│ │   Search domains                                                                             │ │
+│ │   Routes                                                                                     │ │
+│ │   Ignore automatic DNS  off                                                                  │ │
+│ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
+╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
+ EDIT │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
+ Ctrl-s save   Esc close   D delete   ⏎ edit   j next field   k previous field   Ctrl-g generate key
