@@ -350,6 +350,9 @@ pub enum SavedKind {
         /// Whether `802-11-wireless-security.psk-flags` is agent-owned: the
         /// stored PSK is ignored and NetworkManager asks a secret agent for it.
         agent_owned: bool,
+        /// Whether `psk-flags` is "not saved": NetworkManager keeps asking
+        /// instead of using a PSK stored in the profile.
+        ask_every_time: bool,
     },
     Ethernet,
     Vpn {
@@ -422,6 +425,23 @@ impl SavedKind {
                 ..
             }
         )
+    }
+
+    /// Whether the profile does not keep a PSK of its own.
+    ///
+    /// Both an agent-owned (wallet) PSK and an "ask every time" PSK are not
+    /// stored in the profile; NetworkManager asks a secret agent instead. A
+    /// retry must re-activate such a profile without writing a PSK.
+    #[must_use]
+    pub fn wifi_psk_not_stored(&self) -> bool {
+        self.wifi_psk_agent_owned()
+            || matches!(
+                self,
+                Self::Wifi {
+                    ask_every_time: true,
+                    ..
+                }
+            )
     }
 }
 

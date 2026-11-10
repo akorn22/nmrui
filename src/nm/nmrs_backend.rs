@@ -197,7 +197,7 @@ impl NetworkBackend for NmrsBackend {
                 Some(SavedProfile {
                     uuid,
                     id: profile.id.clone(),
-                    kind: saved_kind(&profile.summary),
+                    kind: saved_kind(profile),
                     autoconnect: profile.autoconnect,
                     active: active_uuids.contains(&uuid),
                     interface: profile.interface_name.clone(),
@@ -575,16 +575,30 @@ impl NetworkBackend for NmrsBackend {
         // NetworkManager replaces *all* secrets of a setting when the `Update`
         // map carries any secret for it, so read back the secrets it currently
         // holds and merge in the ones this map leaves out (for example a
-        // WireGuard private key when only a peer's preshared key changed). A
-        // `GetSecrets` error, e.g. when nothing is stored, means there is
-        // nothing to merge and is not a failure.
+        // WireGuard private key when only a peer's preshared key changed).
+        // `AgentManager.NoSecrets` means there is nothing to merge; any other
+        // error means the read failed, so abort rather than risk an `Update`
+        // that wipes the stored secrets.
         for setting in profile::settings_with_secrets(&settings) {
             let request = DynamicTuple((setting.to_owned(),));
-            if let Ok(current) = proxy
+            match proxy
                 .call::<_, _, RawSettings>("GetSecrets", &request)
                 .await
             {
-                profile::merge_current_secrets(&mut settings, setting, &current);
+                Ok(current) => {
+                    profile::merge_current_secrets(&mut settings, setting, &current);
+                }
+                Err(error) => {
+                    let name = match &error {
+                        nmrs::raw::zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+                        _ => None,
+                    };
+                    if classify_get_secrets_error(name) == GetSecretsError::Other {
+                        return Err(AppError::Message(format!(
+                            "could not read the stored secrets ({error}); not saving, to avoid losing them"
+                        )));
+                    }
+                }
             }
         }
 
@@ -651,6 +665,30 @@ impl NetworkBackend for NmrsBackend {
                 tracing::debug!(%error, "network event stream error");
             }
         })))
+    }
+}
+
+/// How a failed `GetSecrets` call should be treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GetSecretsError {
+    /// The setting has no stored secrets; there is nothing to merge.
+    NothingStored,
+    /// Any other failure: abort the save rather than overwrite the secrets.
+    Other,
+}
+
+/// Classify a `GetSecrets` failure by its D-Bus error name.
+///
+/// NetworkManager reports a setting with nothing stored as
+/// `org.freedesktop.NetworkManager.AgentManager.NoSecrets`. Every other name,
+/// including `SettingNotFound` and the absence of a D-Bus error name (a
+/// transport failure or timeout), must abort the update.
+fn classify_get_secrets_error(name: Option<&str>) -> GetSecretsError {
+    match name {
+        Some("org.freedesktop.NetworkManager.AgentManager.NoSecrets") => {
+            GetSecretsError::NothingStored
+        }
+        _ => GetSecretsError::Other,
     }
 }
 
@@ -748,17 +786,29 @@ fn hidden_wifi_patch() -> SettingsPatch {
     patch
 }
 
-fn saved_kind(summary: &nmrs::SettingsSummary) -> SavedKind {
+fn saved_kind(profile: &nmrs::SavedConnection) -> SavedKind {
     use nmrs::SettingsSummary;
-    match summary {
-        SettingsSummary::Wifi { ssid, security, .. } => SavedKind::Wifi {
-            ssid: ssid.clone(),
-            // An agent-owned PSK is not stored in the profile; NetworkManager
-            // asks a secret agent for it, so a retry must re-activate.
-            agent_owned: security
-                .as_ref()
-                .is_some_and(|security| security.psk_agent_owned),
-        },
+    match &profile.summary {
+        SettingsSummary::Wifi { ssid, security, .. } => {
+            // `NM_SETTING_SECRET_FLAG_NOT_SAVED` (0x2) is not exposed through
+            // `WifiSecuritySummary`, so read the raw flag for "ask every time".
+            let psk_flags = profile
+                .get_property(nmrs::models::Property::<u32>::new(
+                    "802-11-wireless-security",
+                    "psk-flags",
+                ))
+                .unwrap_or(0);
+            SavedKind::Wifi {
+                ssid: ssid.clone(),
+                // An agent-owned PSK is not stored in the profile;
+                // NetworkManager asks a secret agent for it, so a retry must
+                // re-activate.
+                agent_owned: security
+                    .as_ref()
+                    .is_some_and(|security| security.psk_agent_owned),
+                ask_every_time: psk_flags & 0x2 != 0,
+            }
+        }
         SettingsSummary::Ethernet { .. } => SavedKind::Ethernet,
         SettingsSummary::Vpn { service_type, .. } => SavedKind::Vpn {
             provider: vpn_provider(service_type),
@@ -948,7 +998,31 @@ fn _assert_error_is_send_sync() {
 
 #[cfg(test)]
 mod tests {
-    use super::{hidden_wifi_patch, parse_active_uuid, wifi_psk_patch, wifi_target_matches};
+    use super::{
+        GetSecretsError, classify_get_secrets_error, hidden_wifi_patch, parse_active_uuid,
+        wifi_psk_patch, wifi_target_matches,
+    };
+
+    #[test]
+    fn only_no_secrets_is_treated_as_nothing_to_merge() {
+        assert_eq!(
+            classify_get_secrets_error(Some(
+                "org.freedesktop.NetworkManager.AgentManager.NoSecrets"
+            )),
+            GetSecretsError::NothingStored
+        );
+        assert_eq!(
+            classify_get_secrets_error(Some(
+                "org.freedesktop.NetworkManager.Settings.Connection.SettingNotFound"
+            )),
+            GetSecretsError::Other
+        );
+        assert_eq!(
+            classify_get_secrets_error(Some("org.freedesktop.PolicyKit1.Error.NotAuthorized")),
+            GetSecretsError::Other
+        );
+        assert_eq!(classify_get_secrets_error(None), GetSecretsError::Other);
+    }
 
     #[test]
     fn hidden_patch_only_flips_the_flag() {

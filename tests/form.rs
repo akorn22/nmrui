@@ -8,7 +8,7 @@ mod settings;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use nmrs::raw::zvariant::{OwnedValue, Str};
+use nmrs::raw::zvariant::{OwnedValue, Str, Value};
 use nmru::{
     action::{Action, BackendEvent, Command, Secret, WalletChange},
     app::App,
@@ -841,6 +841,68 @@ fn wireguard_fixture_loads_into_the_editor() {
             .value(),
         ""
     );
+}
+
+#[test]
+fn unparsable_wireguard_peer_is_shown_read_only() {
+    let mut raw = settings::load("wireguard.json");
+    let peers = raw
+        .get_mut("wireguard")
+        .expect("wireguard section")
+        .get_mut("peers")
+        .expect("peers value");
+    let mut rows = Vec::<HashMap<String, Value<'static>>>::try_from(peers.try_clone().unwrap())
+        .expect("peer rows");
+    rows.push(HashMap::from([(
+        "public-key".to_owned(),
+        Value::from("not-a-wireguard-key".to_owned()),
+    )]));
+    *peers = OwnedValue::try_from(Value::from(rows)).expect("peers array");
+
+    let mut app = common::app();
+    select_saved(&mut app, "wg-home");
+    open_editor_raw(&mut app, common::VPN, raw);
+
+    let form = editor(&mut app).form();
+    let field = form
+        .field(FieldKey::UnparsedPeer(0))
+        .expect("unparsed peer row");
+    assert!(field.is_read_only());
+    assert_eq!(field.label(), "Peer (invalid public key)");
+    assert_eq!(field.value(), "kept unchanged");
+}
+
+#[test]
+fn unreadable_vpn_data_makes_openvpn_fields_read_only() {
+    let mut raw = settings::load("openvpn.json");
+    raw.get_mut("vpn").expect("vpn section").insert(
+        "data".to_owned(),
+        OwnedValue::from(Str::from("not-a-string-map")),
+    );
+
+    let mut app = common::openvpn_app();
+    select_saved(&mut app, "ovpn-home");
+    open_editor_raw(&mut app, common::OPENVPN, raw);
+
+    let form = editor(&mut app).form();
+    let note = form
+        .field(FieldKey::OpenVpnDataNote)
+        .expect("vpn.data note");
+    assert_eq!(
+        note.value(),
+        "unreadable; fields are read-only to avoid losing them"
+    );
+    for key in [
+        FieldKey::OpenVpnRemote,
+        FieldKey::OpenVpnPasswordStorage,
+        FieldKey::OpenVpnCipher,
+        FieldKey::OpenVpnRemoteCertTls,
+    ] {
+        assert!(
+            form.field(key).expect("openvpn field").is_read_only(),
+            "{key:?} should be read-only"
+        );
+    }
 }
 
 #[test]

@@ -121,6 +121,8 @@ pub enum FieldKey {
     OpenVpnCipher,
     OpenVpnAuth,
     OpenVpnRemoteCertTls,
+    /// A note shown when `vpn.data` cannot be decoded.
+    OpenVpnDataNote,
     WifiSsid,
     WifiHidden,
     WifiBand,
@@ -140,6 +142,8 @@ pub enum FieldKey {
     WireguardPeerRoutes,
     /// A field of the peer at this index.
     Peer(usize, PeerField),
+    /// A read-only row for an unparsable peer at this index.
+    UnparsedPeer(usize),
     Ipv4Method,
     Ipv4Addresses,
     Ipv4Gateway,
@@ -182,6 +186,7 @@ impl FieldKey {
             Self::OpenVpnCipher => "vpn.data.cipher".to_owned(),
             Self::OpenVpnAuth => "vpn.data.auth".to_owned(),
             Self::OpenVpnRemoteCertTls => "vpn.data.remote-cert-tls".to_owned(),
+            Self::OpenVpnDataNote => "vpn.data".to_owned(),
             Self::WifiSsid => "802-11-wireless.ssid".to_owned(),
             Self::WifiHidden => "802-11-wireless.hidden".to_owned(),
             Self::WifiBand => "802-11-wireless.band".to_owned(),
@@ -202,6 +207,7 @@ impl FieldKey {
             Self::Peer(index, field) => {
                 format!("wireguard.peers.{index}.{}", field.settings_key())
             }
+            Self::UnparsedPeer(index) => format!("wireguard.peers.{index}.unparsed"),
             Self::Ipv4Method => "ipv4.method".to_owned(),
             Self::Ipv4Addresses => "ipv4.addresses".to_owned(),
             Self::Ipv4Gateway => "ipv4.gateway".to_owned(),
@@ -448,6 +454,15 @@ impl Field {
         }
     }
 
+    /// Turn any field into a read-only row showing its current value.
+    fn make_read_only(&mut self) {
+        let value = self.display_value(false);
+        self.kind = FieldKind::ReadOnly;
+        self.initial = FieldValue::ReadOnly(value.clone());
+        self.value = FieldValue::ReadOnly(value);
+        self.error = None;
+    }
+
     #[must_use]
     pub fn key(&self) -> FieldKey {
         self.key
@@ -683,6 +698,16 @@ impl Form<Navigate> {
         ));
 
         if let Some(vpn) = &settings.vpn {
+            let vpn_start = fields.len();
+            let vpn_readable = profile::vpn_data_is_readable(raw);
+            if !vpn_readable {
+                fields.push(Field::read_only(
+                    FieldKey::OpenVpnDataNote,
+                    "vpn.data",
+                    Section::OpenVpn,
+                    "unreadable; fields are read-only to avoid losing them".to_owned(),
+                ));
+            }
             fields.push(Field::text(
                 FieldKey::OpenVpnRemote,
                 "Gateway",
@@ -781,6 +806,11 @@ impl Form<Navigate> {
                 certs,
                 selected,
             ));
+            if !vpn_readable {
+                for field in &mut fields[vpn_start..] {
+                    field.make_read_only();
+                }
+            }
         }
 
         if let Some(wireless) = &settings.wireless {
@@ -954,6 +984,14 @@ impl Form<Navigate> {
             ));
             for (index, peer) in wireguard.peers.iter().enumerate() {
                 fields.extend(peer_fields(index, peer));
+            }
+            for (index, _) in wireguard.unparsed_peers.iter().enumerate() {
+                fields.push(Field::read_only(
+                    FieldKey::UnparsedPeer(index),
+                    "Peer (invalid public key)",
+                    Section::Wireguard,
+                    "kept unchanged".to_owned(),
+                ));
             }
         }
 

@@ -165,7 +165,7 @@ fn method(value: &str) -> HashMap<String, OwnedValue> {
 // ---------------------------------------------------------------------------
 
 /// The parts of a saved profile the Wi-Fi and Ethernet editors work with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProfileSettings {
     pub connection: ConnectionSettings,
     pub wireless: Option<WirelessSettings>,
@@ -513,7 +513,7 @@ pub struct EthernetSettings {
 }
 
 /// The `wireguard` section (secrets excluded).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct WireguardSettings {
     /// `listen-port`; `None` means NetworkManager's default.
     pub listen_port: Option<u16>,
@@ -528,6 +528,10 @@ pub struct WireguardSettings {
     pub private_key_flags: PskFlags,
     /// `peers` (`aa{sv}`).
     pub peers: Vec<WireguardPeer>,
+    /// Peer dicts whose `public-key` could not be parsed. They stay verbatim
+    /// and are appended to `peers` again on every rewrite, so a peer nmru
+    /// cannot edit is never dropped.
+    pub unparsed_peers: Vec<HashMap<String, OwnedValue>>,
 }
 
 /// One entry of `wireguard.peers`.
@@ -1036,7 +1040,7 @@ pub struct ParseWarning {
 }
 
 /// The result of [`parse`]: the typed settings plus any warnings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedProfile {
     pub settings: ProfileSettings,
     pub warnings: Vec<ParseWarning>,
@@ -1165,7 +1169,7 @@ fn parse_wireguard(
     let private_key_flags = take::<u32>(section, WIREGUARD, "private-key-flags", warnings)
         .map(PskFlags::from_bits)
         .unwrap_or_default();
-    let peers = parse_peers(section, warnings);
+    let (peers, unparsed_peers) = parse_peers(section, warnings);
     WireguardSettings {
         listen_port,
         mtu,
@@ -1173,7 +1177,22 @@ fn parse_wireguard(
         peer_routes,
         private_key_flags,
         peers,
+        unparsed_peers,
     }
+}
+
+/// Whether the profile's `vpn.data` decodes as the `a{ss}` map the OpenVPN
+/// editor rewrites.
+///
+/// When it does not, the editor keeps the OpenVPN fields read-only and
+/// [`edit_to_map`] leaves the whole `vpn` section untouched instead of
+/// replacing it with an empty map.
+#[must_use]
+pub fn vpn_data_is_readable(raw: &RawSettings) -> bool {
+    raw.get(VPN)
+        .and_then(|section| section.get("data"))
+        .and_then(decode::<HashMap<String, String>>)
+        .is_some()
 }
 
 /// Parse the `vpn` section when it is the NetworkManager-openvpn plugin.
@@ -1216,25 +1235,31 @@ fn parse_openvpn(
 }
 
 /// Decode the `peers` array (`aa{sv}`). A peer without a valid public key is
-/// dropped with a warning; unknown dict keys are kept in the raw map and
-/// restored by [`edit_to_map`].
+/// kept verbatim in `unparsed_peers` (and reported with a warning); unknown
+/// dict keys are kept in the raw map and restored by [`edit_to_map`].
 fn parse_peers(
     section: &HashMap<String, OwnedValue>,
     warnings: &mut Vec<ParseWarning>,
-) -> Vec<WireguardPeer> {
+) -> (Vec<WireguardPeer>, Vec<HashMap<String, OwnedValue>>) {
     let Some(value) = section.get("peers") else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Some(rows) = decode::<Vec<HashMap<String, OwnedValue>>>(value) else {
         warnings.push(ParseWarning {
             section: WIREGUARD.to_owned(),
             key: "peers".to_owned(),
         });
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    rows.iter()
-        .filter_map(|row| parse_peer(row, warnings))
-        .collect()
+    let mut peers = Vec::new();
+    let mut unparsed = Vec::new();
+    for row in rows {
+        match parse_peer(&row, warnings) {
+            Some(peer) => peers.push(peer),
+            None => unparsed.push(row),
+        }
+    }
+    (peers, unparsed)
 }
 
 fn parse_peer(
@@ -1735,13 +1760,13 @@ pub fn validate(
 /// Check the rules the WireGuard editor enforces on the model.
 fn validate_wireguard(errors: &mut Vec<FieldError>, after: &ProfileSettings) {
     // NetworkManager requires an interface name for WireGuard; it must fit
-    // the kernel's `IFNAMSIZ` (15 characters) and cannot contain `/` or
+    // the kernel's `IFNAMSIZ` (15 bytes) and cannot contain `/` or
     // whitespace.
     match after.connection.interface_name.as_deref() {
         Some(name) if is_valid_interface_name(name) => {}
         _ => errors.push(FieldError::new(
             "connection.interface-name",
-            "WireGuard needs an interface name of 1 to 15 characters without '/' or whitespace",
+            "WireGuard needs an interface name of 1 to 15 bytes without '/' or whitespace",
         )),
     }
 
@@ -1814,11 +1839,9 @@ fn validate_wireguard_secrets(
     }
 }
 
-/// An interface name of 1–15 characters without `/` or whitespace.
+/// An interface name of 1–15 bytes without `/` or whitespace.
 fn is_valid_interface_name(name: &str) -> bool {
-    (1..=15).contains(&name.chars().count())
-        && !name.contains('/')
-        && !name.chars().any(char::is_whitespace)
+    (1..=15).contains(&name.len()) && !name.contains('/') && !name.chars().any(char::is_whitespace)
 }
 
 /// `host:port` with port 1–65535; IPv6 hosts are written `[addr]:port`.
@@ -1851,7 +1874,7 @@ fn validate_security(
     {
         errors.push(FieldError::new(
             "802-11-wireless-security.psk",
-            "password must be 8 to 63 characters, or 64 hexadecimal digits",
+            "password must be 8 to 63 bytes, or 64 hexadecimal digits",
         ));
     }
 
@@ -1885,9 +1908,9 @@ fn security_mode(security: Option<&WirelessSecurity>) -> SecurityMode {
     }
 }
 
-/// A PSK is 8–63 characters, or exactly 64 hexadecimal digits.
+/// A PSK is 8–63 bytes, or exactly 64 hexadecimal digits.
 fn is_valid_psk(psk: &str) -> bool {
-    let length = psk.chars().count();
+    let length = psk.len();
     if (8..=63).contains(&length) {
         return true;
     }
@@ -2294,7 +2317,7 @@ fn rebuild_peers(
         .and_then(decode::<Vec<HashMap<String, OwnedValue>>>)
         .unwrap_or_default();
 
-    let rows: Vec<HashMap<String, Value<'static>>> = after
+    let mut rows: Vec<HashMap<String, Value<'static>>> = after
         .peers
         .iter()
         .map(|peer| {
@@ -2362,6 +2385,15 @@ fn rebuild_peers(
             row
         })
         .collect();
+
+    // Peers nmru could not parse are not editable, but they must survive a
+    // rewrite of the whole array. Append their original dicts unchanged.
+    rows.extend(after.unparsed_peers.iter().map(|row| {
+        row.iter()
+            .map(|(key, value)| (key.clone(), Value::from(value.clone())))
+            .collect()
+    }));
+
     owned(rows)
 }
 
@@ -2377,11 +2409,16 @@ fn diff_vpn(
         return;
     };
 
-    let mut data = original
+    // Never replace a `vpn.data` map nmru cannot decode: writing an empty map
+    // over it would lose every plugin setting, including the fields this
+    // editor does not model.
+    let Some(mut data) = original
         .get(VPN)
         .and_then(|section| section.get("data"))
         .and_then(decode::<HashMap<String, String>>)
-        .unwrap_or_default();
+    else {
+        return;
+    };
 
     if before.connection_type != after.connection_type {
         data.insert(

@@ -25,7 +25,10 @@ use nmru::{
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
 
-use common::{HOME, OFFICE, VPN, app, app_with_agent_owned_office, select_saved, select_wifi};
+use common::{
+    HOME, OFFICE, VPN, app, app_with_agent_owned_office, app_with_ask_every_time_office,
+    select_saved, select_wifi,
+};
 
 fn now() -> Instant {
     Instant::now()
@@ -1350,6 +1353,40 @@ fn secret_requests_outside_the_current_attempt_are_refused() {
 #[test]
 fn agent_owned_profile_auth_failure_retries_silently() {
     let mut app = app_with_agent_owned_office();
+    select_wifi(&mut app, "office");
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    assert!(matches!(target, Target::Profile { uuid, .. } if uuid == OFFICE));
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::AuthFailed),
+        },
+        now(),
+    );
+
+    // No automatic password prompt: NetworkManager will ask the agent again.
+    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(matches!(target, Target::Profile { uuid, .. } if *uuid == OFFICE));
+            assert!(secret.is_none());
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
+fn ask_every_time_profile_auth_failure_retries_without_writing_a_psk() {
+    let mut app = app_with_ask_every_time_office();
     select_wifi(&mut app, "office");
     let dispatch = app.dispatch(Action::Enter, now());
     let (attempt, target) = common::activate_command(&dispatch.commands);

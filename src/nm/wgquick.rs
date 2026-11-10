@@ -161,6 +161,7 @@ pub fn parse(file_name: &str, contents: &str) -> Result<WgImport, ImportError> {
                 peer_routes,
                 private_key_flags: PskFlags::default(),
                 peers: Vec::new(),
+                unparsed_peers: Vec::new(),
             }),
             vpn: None,
             ipv4,

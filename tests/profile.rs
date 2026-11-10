@@ -1096,7 +1096,7 @@ fn an_unchanged_mode_and_storage_needs_no_password() {
 }
 
 #[test]
-fn a_new_password_must_be_8_to_63_characters_or_64_hex_digits() {
+fn a_new_password_must_be_8_to_63_bytes_or_64_hex_digits() {
     let (_, model) = wifi_fixture();
     let check = |psk: &str| {
         let edit = SecurityEdit {
@@ -1119,6 +1119,39 @@ fn a_new_password_must_be_8_to_63_characters_or_64_hex_digits() {
         "64 non-hex digits are too long"
     );
     assert!(check(&"a".repeat(65)).is_err(), "65 characters is too long");
+}
+
+#[test]
+fn psk_and_interface_limits_are_counted_in_bytes() {
+    let (_, model) = wifi_fixture();
+    let check_psk = |psk: &str| {
+        let edit = SecurityEdit {
+            mode: SecurityMode::Wpa3,
+            storage: PskStorage::Wallet,
+            new_psk: Some(Secret::new(psk.to_owned())),
+        };
+        profile::validate(&model, &model, Some(&edit), None, None)
+    };
+    // Eight characters, sixteen UTF-8 bytes: inside the 8..=63 byte range.
+    assert!(check_psk("ääääääää").is_ok());
+    // Thirty-two characters, sixty-four bytes, and not hexadecimal.
+    assert!(check_psk(&"ä".repeat(32)).is_err());
+
+    let (_, model) = wireguard_fixture();
+    let mut broken = model.clone();
+    // Nine characters, sixteen UTF-8 bytes: too long for the kernel.
+    broken.connection.interface_name = Some("wgäääääää".to_owned());
+    assert_eq!(
+        broken
+            .connection
+            .interface_name
+            .as_deref()
+            .expect("interface name")
+            .chars()
+            .count(),
+        9
+    );
+    assert!(validate(&broken).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -1245,6 +1278,55 @@ fn unchanged_wireguard_model_produces_the_original_map() {
     let (raw, model) = wireguard_fixture();
     let out = write(&raw, &model, &model);
     assert_eq!(out, raw);
+}
+
+#[test]
+fn an_unparsable_peer_is_kept_verbatim_when_another_peer_changes() {
+    let (mut raw, _) = wireguard_fixture();
+    let garbage = HashMap::from([
+        (
+            "public-key".to_owned(),
+            OwnedValue::from(Str::from("not-a-wireguard-key")),
+        ),
+        (
+            "endpoint".to_owned(),
+            OwnedValue::from(Str::from("203.0.113.9:51820")),
+        ),
+        (
+            "allowed-ips".to_owned(),
+            OwnedValue::try_from(Value::from(vec!["10.77.0.0/16".to_owned()]))
+                .expect("allowed-ips value"),
+        ),
+    ]);
+    let peers = raw
+        .get_mut("wireguard")
+        .expect("wireguard section")
+        .get_mut("peers")
+        .expect("peers value");
+    let mut rows = Vec::<HashMap<String, Value<'static>>>::try_from(peers.try_clone().unwrap())
+        .expect("peer rows");
+    rows.push(
+        garbage
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::from(value.clone())))
+            .collect(),
+    );
+    *peers = OwnedValue::try_from(Value::from(rows)).expect("peers array");
+
+    let model = profile::parse(&raw).settings;
+    let wireguard = model.wireguard.as_ref().expect("wireguard section");
+    assert_eq!(wireguard.peers.len(), 1);
+    assert_eq!(wireguard.unparsed_peers.len(), 1);
+
+    let mut edited = model.clone();
+    edited.wireguard.as_mut().unwrap().peers[0].endpoint = Some("198.51.100.7:51820".to_owned());
+    let out = write(&raw, &model, &edited);
+
+    let rows = peer_rows(&out);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(text(&rows[0]["endpoint"]), "198.51.100.7:51820");
+    // The peer nmru could not parse is appended without a single change.
+    assert_eq!(rows[1], garbage);
 }
 
 // ---------------------------------------------------------------------------
@@ -1550,6 +1632,22 @@ fn openvpn_changing_the_cipher_keeps_every_other_data_key() {
     let mut expected = vpn_data(&raw);
     expected.insert("cipher".to_owned(), "AES-128-GCM".to_owned());
     assert_eq!(vpn_data(&written), expected);
+}
+
+#[test]
+fn openvpn_wrong_data_type_is_never_rewritten() {
+    let (mut raw, _) = openvpn_fixture();
+    raw.get_mut("vpn").expect("vpn section").insert(
+        "data".to_owned(),
+        OwnedValue::from(Str::from("not-a-string-map")),
+    );
+    let model = profile::parse(&raw).settings;
+    let mut edited = model.clone();
+    edited.vpn.as_mut().expect("section").cipher = Some("AES-128-GCM".to_owned());
+
+    let written = write(&raw, &model, &edited);
+    // The whole section, including the unreadable `data` value, is untouched.
+    assert_eq!(written["vpn"], raw["vpn"]);
 }
 
 #[test]

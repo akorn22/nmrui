@@ -549,10 +549,10 @@ impl App {
     /// touched, and the security mode does not matter because SAE and WPA-PSK
     /// both store their passphrase in `802-11-wireless-security.psk`.
     ///
-    /// A profile whose PSK is agent-owned is retried silently: NetworkManager
-    /// ignores the stored secret and asks the registered secret agent again,
-    /// so writing a new PSK would be pointless and prompting up front would be
-    /// wrong.
+    /// A profile whose PSK is not stored (wallet/agent-owned or "ask every
+    /// time") is retried silently: NetworkManager ignores any stored secret
+    /// and asks the registered secret agent again, so writing a new PSK would
+    /// be pointless and prompting up front would be wrong.
     fn retry_plan(&self, target: &Target, error: &AppError) -> RetryPlan {
         match target {
             // A hidden-network add that matched an existing saved Wi-Fi
@@ -564,7 +564,7 @@ impl App {
             Target::HiddenProfile {
                 uuid, interface, ..
             } if matches!(error, AppError::AuthFailed) => {
-                if self.saved_wifi_agent_owned(*uuid) {
+                if self.saved_wifi_psk_not_stored(*uuid) {
                     RetryPlan::Silent
                 } else {
                     RetryPlan::Password(Target::WifiProfile {
@@ -578,9 +578,9 @@ impl App {
             }
             // A retried saved profile that fails again must keep prompting,
             // not silently re-activate with the same rejected secret — unless
-            // its secret is agent-owned, where re-activation asks the agent.
+            // its secret is not stored, where re-activation asks the agent.
             Target::WifiProfile { uuid, .. } => {
-                if self.saved_wifi_agent_owned(*uuid) {
+                if self.saved_wifi_psk_not_stored(*uuid) {
                     RetryPlan::Silent
                 } else {
                     RetryPlan::Password(target.clone())
@@ -593,7 +593,7 @@ impl App {
                 if !matches!(profile.kind, SavedKind::Wifi { .. }) {
                     return RetryPlan::Silent;
                 }
-                if profile.kind.wifi_psk_agent_owned() {
+                if profile.kind.wifi_psk_not_stored() {
                     return RetryPlan::Silent;
                 }
                 RetryPlan::Password(Target::WifiProfile {
@@ -605,12 +605,12 @@ impl App {
         }
     }
 
-    /// Whether the saved profile `uuid` is a Wi-Fi profile with an agent-owned
-    /// PSK.
-    fn saved_wifi_agent_owned(&self, uuid: Uuid) -> bool {
+    /// Whether the saved profile `uuid` is a Wi-Fi profile whose PSK is not
+    /// stored in the profile (wallet/agent-owned or "ask every time").
+    fn saved_wifi_psk_not_stored(&self, uuid: Uuid) -> bool {
         self.data
             .find_saved_uuid(uuid)
-            .is_some_and(|profile| profile.kind.wifi_psk_agent_owned())
+            .is_some_and(|profile| profile.kind.wifi_psk_not_stored())
     }
 
     fn apply_operation_result(

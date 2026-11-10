@@ -116,6 +116,7 @@ pub fn snapshot() -> Snapshot {
                 kind: SavedKind::Wifi {
                     ssid: "home-5G".into(),
                     agent_owned: false,
+                    ask_every_time: false,
                 },
                 autoconnect: true,
                 active: true,
@@ -128,6 +129,7 @@ pub fn snapshot() -> Snapshot {
                 kind: SavedKind::Wifi {
                     ssid: "office".into(),
                     agent_owned: false,
+                    ask_every_time: false,
                 },
                 autoconnect: true,
                 active: false,
@@ -233,6 +235,24 @@ pub fn app_with_agent_owned_office() -> App {
             profile.kind = SavedKind::Wifi {
                 ssid: "office".into(),
                 agent_owned: true,
+                ask_every_time: false,
+            };
+        }
+    }
+    App::with_data(data, &Config::default())
+}
+
+/// Like [`app`], but the `office` saved Wi-Fi profile has an "ask every time"
+/// PSK (`psk-flags` 2).
+#[allow(dead_code)]
+pub fn app_with_ask_every_time_office() -> App {
+    let mut data = data();
+    for profile in &mut data.saved {
+        if profile.uuid == OFFICE {
+            profile.kind = SavedKind::Wifi {
+                ssid: "office".into(),
+                agent_owned: false,
+                ask_every_time: true,
             };
         }
     }
