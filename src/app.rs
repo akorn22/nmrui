@@ -254,14 +254,19 @@ impl App {
     fn retry_plan(&self, target: &Target, error: &AppError) -> RetryPlan {
         match target {
             // A hidden-network add that matched an existing saved Wi-Fi
-            // profile has no fresh password yet. If activation fails, prompt
-            // and update only that profile's PSK.
+            // profile has no fresh password yet. Only an authentication
+            // failure means the stored secret is wrong, so prompt and update
+            // only that profile's PSK. Any other error (a timeout, a missing
+            // network, a backend error) retries the same hidden profile
+            // silently, the way a saved profile does.
             Target::HiddenProfile {
                 uuid, interface, ..
-            } => RetryPlan::Password(Target::WifiProfile {
-                uuid: *uuid,
-                interface: interface.clone(),
-            }),
+            } if matches!(error, AppError::AuthFailed) => {
+                RetryPlan::Password(Target::WifiProfile {
+                    uuid: *uuid,
+                    interface: interface.clone(),
+                })
+            }
             Target::Wifi { security, .. } if security.needs_password() => {
                 RetryPlan::Password(target.clone())
             }

@@ -637,6 +637,62 @@ fn hidden_profile_auth_failure_retries_as_wifi_profile() {
 }
 
 #[test]
+fn hidden_profile_non_auth_failure_retries_silently() {
+    let mut app = app();
+    app.dispatch(Action::AddConnection, now());
+    for character in "office".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    assert!(matches!(
+        &target,
+        Target::HiddenProfile {
+            ssid,
+            uuid,
+            ..
+        } if ssid == "office" && *uuid == OFFICE
+    ));
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target: target.clone(),
+            result: Err(AppError::Timeout),
+        },
+        now(),
+    );
+
+    // A timeout says nothing about the stored secret, so the flow must not
+    // ask for a password.
+    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    match &dispatch.commands[0] {
+        Command::Activate {
+            target: retried,
+            secret,
+            ..
+        } => {
+            assert!(matches!(
+                retried,
+                Target::HiddenProfile {
+                    ssid,
+                    uuid,
+                    ..
+                } if ssid == "office" && *uuid == OFFICE
+            ));
+            assert!(secret.is_none());
+        }
+        _ => panic!("expected Activate"),
+    }
+}
+
+#[test]
 fn hidden_wifi_does_not_reuse_a_non_wifi_profile_with_the_same_name() {
     let mut app = app();
     app.dispatch(Action::AddConnection, now());
