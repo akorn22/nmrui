@@ -5,8 +5,14 @@ mod common;
 use std::time::Instant;
 
 use insta::assert_snapshot;
-use nmru::{action::Action, app::App, theme::Theme, ui::Ui};
+use nmru::{
+    action::{Action, BackendEvent, SecretRequestId},
+    app::App,
+    theme::Theme,
+    ui::Ui,
+};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+use uuid::Uuid;
 
 use common::{app, select_saved, select_wifi};
 
@@ -72,6 +78,29 @@ fn password_modal() {
     let mut app = app();
     select_wifi(&mut app, "neighbours");
     dispatch(&mut app, Action::Enter);
+    for character in "hunter2".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}
+
+#[test]
+fn agent_password_modal() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    dispatch(&mut app, Action::Enter);
+    for character in "secret".chars() {
+        dispatch(&mut app, Action::Char(character));
+    }
+    dispatch(&mut app, Action::Enter);
+    app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(1),
+            connection: Uuid::from_u128(1),
+            ssid: "neighbours".into(),
+        },
+        Instant::now(),
+    );
     for character in "hunter2".chars() {
         dispatch(&mut app, Action::Char(character));
     }

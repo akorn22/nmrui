@@ -10,7 +10,7 @@ use std::{
 
 use futures::stream;
 use nmru::{
-    action::{BackendEvent, Command, Operation},
+    action::{AgentReply, BackendEvent, Command, Operation, SecretAnswer, SecretRequestId},
     nm::worker,
     nm::{AppError, BackendEvents, NetworkBackend, SecurityKind, Snapshot, Target},
     state::connect::AttemptId,
@@ -131,6 +131,7 @@ fn target() -> Target {
 struct Harness {
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<BackendEvent>,
+    agent_replies: mpsc::Receiver<AgentReply>,
     worker: tokio::task::JoinHandle<()>,
 }
 
@@ -138,16 +139,25 @@ impl Harness {
     fn start(backend: Arc<FakeBackend>) -> Self {
         let (commands, command_rx) = mpsc::channel(8);
         let (event_tx, events) = mpsc::channel(8);
-        let worker = tokio::spawn(worker::run(backend, command_rx, event_tx));
+        let (agent_tx, agent_replies) = mpsc::channel(8);
+        let worker = tokio::spawn(worker::run(backend, command_rx, event_tx, agent_tx));
         Self {
             commands,
             events,
+            agent_replies,
             worker,
         }
     }
 
     async fn command(&self, command: Command) {
         self.commands.send(command).await.expect("worker alive");
+    }
+
+    async fn agent_reply(&mut self) -> AgentReply {
+        tokio::time::timeout(Duration::from_secs(5), self.agent_replies.recv())
+            .await
+            .expect("agent reply timeout")
+            .expect("agent reply")
     }
 
     async fn event(&mut self) -> BackendEvent {
@@ -289,5 +299,24 @@ async fn cancel_is_responsive_while_refresh_is_debounced() {
     }
 
     drop(nudges);
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn answer_secret_is_forwarded_to_the_agent() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+
+    harness
+        .command(Command::AnswerSecret {
+            request: SecretRequestId::new(3),
+            answer: SecretAnswer::Cancel,
+        })
+        .await;
+
+    let (request, answer) = harness.agent_reply().await;
+    assert_eq!(request.get(), 3);
+    assert!(matches!(answer, SecretAnswer::Cancel));
+
     harness.shutdown().await;
 }

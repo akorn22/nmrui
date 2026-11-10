@@ -11,7 +11,7 @@ use std::{fmt, time::Instant};
 use tui_input::{Input, InputRequest};
 use zeroize::Zeroize;
 
-use crate::action::{Command, Secret};
+use crate::action::{Command, Secret, SecretAnswer, SecretRequestId};
 use crate::nm::{AppError, Target};
 use crate::state::mode::{Browse, Mode};
 
@@ -98,6 +98,18 @@ pub struct NeedPassword {
 #[derive(Debug)]
 pub struct InFlight {
     started: Instant,
+}
+
+/// NetworkManager is asking for the Wi-Fi password of the current attempt.
+///
+/// Keeps the in-flight start time so the attempt's elapsed time survives the
+/// detour through the agent prompt.
+#[derive(Debug)]
+pub struct AgentPassword {
+    request: SecretRequestId,
+    ssid: String,
+    started: Instant,
+    input: SecretInput,
 }
 
 /// The last attempt failed.
@@ -225,6 +237,94 @@ impl Flow<InFlight> {
             },
         )
     }
+
+    /// NetworkManager asked for this attempt's Wi-Fi password: open a prompt.
+    #[must_use]
+    pub fn prompt_for_secret(self, request: SecretRequestId, ssid: String) -> Flow<AgentPassword> {
+        Flow {
+            attempt: self.attempt,
+            target: self.target,
+            state: AgentPassword {
+                request,
+                ssid,
+                started: self.state.started,
+                input: SecretInput::new(),
+            },
+        }
+    }
+}
+
+impl Flow<AgentPassword> {
+    #[must_use]
+    pub fn request(&self) -> SecretRequestId {
+        self.state.request
+    }
+
+    /// SSID NetworkManager is asking for, used in the prompt title.
+    #[must_use]
+    pub fn ssid(&self) -> &str {
+        &self.state.ssid
+    }
+
+    /// Read-only access to the password input for rendering.
+    #[must_use]
+    pub fn input(&self) -> &SecretInput {
+        &self.state.input
+    }
+
+    pub fn input_mut(&mut self) -> &mut SecretInput {
+        &mut self.state.input
+    }
+
+    /// Submit the typed password to NetworkManager and resume waiting.
+    ///
+    /// Consumes the prompt, so it cannot be answered twice.
+    #[must_use]
+    pub fn submit(self) -> (Flow<InFlight>, Command) {
+        let request = self.state.request;
+        let command = Command::AnswerSecret {
+            request,
+            answer: SecretAnswer::Psk(Secret::new(self.state.input.take())),
+        };
+        let next = Flow {
+            attempt: self.attempt,
+            target: self.target,
+            state: InFlight {
+                started: self.state.started,
+            },
+        };
+        (next, command)
+    }
+
+    /// Tell NetworkManager the user cancelled; the activation then fails and
+    /// the normal failure path runs.
+    #[must_use]
+    pub fn cancel(self) -> (Flow<InFlight>, Command) {
+        let request = self.state.request;
+        let command = Command::AnswerSecret {
+            request,
+            answer: SecretAnswer::Cancel,
+        };
+        (self.into_in_flight(), command)
+    }
+
+    /// NetworkManager cancelled the request: close the prompt, keep waiting.
+    #[must_use]
+    pub fn cancelled(self) -> Flow<InFlight> {
+        self.into_in_flight()
+    }
+
+    /// Close the prompt and resume the in-flight flow with the same metadata.
+    #[must_use]
+    pub fn into_in_flight(self) -> Flow<InFlight> {
+        Flow {
+            attempt: self.attempt,
+            target: self.target,
+            state: InFlight {
+                started: self.state.started,
+            },
+        }
+    }
 }
 
 impl Flow<Failed> {
@@ -265,6 +365,7 @@ impl Flow<Failed> {
 pub enum ConnectFlow {
     NeedPassword(Flow<NeedPassword>),
     InFlight(Flow<InFlight>),
+    AgentPassword(Flow<AgentPassword>),
     Failed(Flow<Failed>),
 }
 
@@ -274,6 +375,7 @@ impl ConnectFlow {
         match self {
             Self::NeedPassword(flow) => flow.attempt,
             Self::InFlight(flow) => flow.attempt,
+            Self::AgentPassword(flow) => flow.attempt,
             Self::Failed(flow) => flow.attempt,
         }
     }
@@ -283,6 +385,7 @@ impl ConnectFlow {
         match self {
             Self::NeedPassword(flow) => &flow.target,
             Self::InFlight(flow) => &flow.target,
+            Self::AgentPassword(flow) => &flow.target,
             Self::Failed(flow) => &flow.target,
         }
     }
@@ -296,6 +399,7 @@ impl ConnectFlow {
     pub fn started(&self) -> Option<Instant> {
         match self {
             Self::InFlight(flow) => Some(flow.state.started),
+            Self::AgentPassword(flow) => Some(flow.state.started),
             _ => None,
         }
     }

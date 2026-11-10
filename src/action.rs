@@ -46,6 +46,22 @@ pub enum ControlFlow {
     Quit,
 }
 
+/// Monotonic identifier for one pending secret-agent request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SecretRequestId(u64);
+
+impl SecretRequestId {
+    #[must_use]
+    pub fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// A secret that is wiped when it is dropped.
 #[derive(Clone)]
 pub struct Secret(Zeroizing<String>);
@@ -72,6 +88,20 @@ impl std::fmt::Debug for Secret {
         formatter.write_str("Secret(***)")
     }
 }
+
+/// How the UI answers a NetworkManager secret request.
+#[derive(Debug)]
+pub enum SecretAnswer {
+    /// Send the typed Wi-Fi passphrase back to NetworkManager.
+    Psk(Secret),
+    /// Tell NetworkManager the user cancelled the prompt.
+    Cancel,
+    /// Tell NetworkManager no secrets are available.
+    NoSecrets,
+}
+
+/// A reply for a pending secret request, forwarded from the worker to the glue.
+pub type AgentReply = (SecretRequestId, SecretAnswer);
 
 /// Commands sent from the UI to the NetworkManager worker.
 #[derive(Debug)]
@@ -104,6 +134,11 @@ pub enum Command {
         uuid: Uuid,
         name: String,
     },
+    /// Answer a pending NetworkManager secret request.
+    AnswerSecret {
+        request: SecretRequestId,
+        answer: SecretAnswer,
+    },
 }
 
 /// Classifies non-connect worker results for toast text.
@@ -130,5 +165,20 @@ pub enum BackendEvent {
     OperationResult {
         operation: Operation,
         result: Result<(), AppError>,
+    },
+    /// NetworkManager is asking for the Wi-Fi password of one of nmru's own
+    /// connection attempts.
+    SecretRequested {
+        request: SecretRequestId,
+        connection: Uuid,
+        ssid: String,
+    },
+    /// NetworkManager aborted a pending secret request.
+    SecretRequestCancelled {
+        request: SecretRequestId,
+    },
+    /// The secret agent could not be registered; show one toast and carry on.
+    AgentError {
+        message: String,
     },
 }

@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::action::{Action, BackendEvent, Command, ControlFlow, Operation};
+use crate::action::{
+    Action, BackendEvent, Command, ControlFlow, Operation, SecretAnswer, SecretRequestId,
+};
 use crate::config::Config;
 use crate::nm::{
     AppError, Device, DeviceKind, SavedKind, SavedProfile, Snapshot, Target, VpnProfile,
@@ -18,6 +20,7 @@ use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
 use crate::ui::toasts::{ToastLevel, Toasts};
 use tui_input::InputRequest;
+use uuid::Uuid;
 
 /// Result of dispatching one action.
 pub struct Dispatch {
@@ -138,7 +141,63 @@ impl App {
             BackendEvent::OperationResult { operation, result } => {
                 self.apply_operation_result(operation, result, now)
             }
+            BackendEvent::SecretRequested {
+                request,
+                connection,
+                ssid,
+            } => self.apply_secret_requested(request, connection, ssid),
+            BackendEvent::SecretRequestCancelled { request } => {
+                self.apply_secret_cancelled(request)
+            }
+            BackendEvent::AgentError { message } => {
+                self.toast(message, ToastLevel::Warning, now);
+                Vec::new()
+            }
         }
+    }
+
+    /// NetworkManager asked for a Wi-Fi password. If it belongs to nmru's own
+    /// in-flight attempt, open the agent prompt; otherwise refuse it so NM can
+    /// ask another agent.
+    fn apply_secret_requested(
+        &mut self,
+        request: SecretRequestId,
+        connection: Uuid,
+        ssid: String,
+    ) -> Vec<Command> {
+        let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
+        let Mode::Connect(ConnectFlow::InFlight(in_flight)) = mode else {
+            self.mode = mode;
+            return vec![Command::AnswerSecret {
+                request,
+                answer: SecretAnswer::NoSecrets,
+            }];
+        };
+        if !target_matches_request(in_flight.target(), connection, &ssid) {
+            self.mode = Mode::Connect(ConnectFlow::InFlight(in_flight));
+            return vec![Command::AnswerSecret {
+                request,
+                answer: SecretAnswer::NoSecrets,
+            }];
+        }
+        let prompt = in_flight.prompt_for_secret(request, ssid);
+        self.mode = Mode::Connect(ConnectFlow::AgentPassword(prompt));
+        Vec::new()
+    }
+
+    /// NetworkManager aborted a request: close the matching prompt, if open.
+    fn apply_secret_cancelled(&mut self, request: SecretRequestId) -> Vec<Command> {
+        let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
+        let Mode::Connect(ConnectFlow::AgentPassword(flow)) = mode else {
+            self.mode = mode;
+            return Vec::new();
+        };
+        if flow.request() != request {
+            self.mode = Mode::Connect(ConnectFlow::AgentPassword(flow));
+            return Vec::new();
+        }
+        self.mode = Mode::Connect(ConnectFlow::InFlight(flow.cancelled()));
+        Vec::new()
     }
 
     fn apply_snapshot(&mut self, snapshot: Snapshot, now: Instant) -> Vec<Command> {
@@ -189,22 +248,40 @@ impl App {
             return Vec::new();
         }
 
-        let ConnectFlow::InFlight(in_flight) = flow else {
-            tracing::debug!(
-                attempt = attempt.get(),
-                target = %target.label(),
-                "dropping activation result for a flow that is not in flight"
-            );
-            self.mode = Mode::Connect(flow);
-            return Vec::new();
+        // An agent prompt can still be open when the attempt ends (nmrs's own
+        // response timeout replies NoSecrets to NetworkManager without a
+        // cancellation event). Close it and release the responder.
+        let (in_flight, expired) = match flow {
+            ConnectFlow::InFlight(in_flight) => (in_flight, None),
+            ConnectFlow::AgentPassword(prompt) => {
+                let request = prompt.request();
+                (prompt.into_in_flight(), Some(request))
+            }
+            other => {
+                tracing::debug!(
+                    attempt = attempt.get(),
+                    target = %target.label(),
+                    "dropping activation result for a flow that is not in flight"
+                );
+                self.mode = Mode::Connect(other);
+                return Vec::new();
+            }
         };
+
+        let mut commands = vec![Command::RefreshAll];
+        if let Some(request) = expired {
+            commands.push(Command::AnswerSecret {
+                request,
+                answer: SecretAnswer::NoSecrets,
+            });
+        }
 
         match result {
             Ok(()) => {
                 let name = in_flight.target().label();
                 self.mode = in_flight.succeed();
                 self.toast(format!("Connected to {name}"), ToastLevel::Success, now);
-                vec![Command::RefreshAll]
+                commands
             }
             Err(error) => {
                 let name = in_flight.target().label();
@@ -228,7 +305,7 @@ impl App {
                         now,
                     );
                     self.mode = Mode::Connect(ConnectFlow::NeedPassword(prompt));
-                    return vec![Command::RefreshAll];
+                    return commands;
                 }
 
                 let message = match &error {
@@ -239,7 +316,7 @@ impl App {
                 };
                 self.toast(message, ToastLevel::Error, now);
                 self.mode = Mode::Connect(ConnectFlow::Failed(failed));
-                vec![Command::RefreshAll]
+                commands
             }
         }
     }
@@ -251,6 +328,11 @@ impl App {
     /// PSK in place and then activates it by UUID. No other settings are
     /// touched, and the security mode does not matter because SAE and WPA-PSK
     /// both store their passphrase in `802-11-wireless-security.psk`.
+    ///
+    /// A profile whose PSK is agent-owned is retried silently: NetworkManager
+    /// ignores the stored secret and asks the registered secret agent again,
+    /// so writing a new PSK would be pointless and prompting up front would be
+    /// wrong.
     fn retry_plan(&self, target: &Target, error: &AppError) -> RetryPlan {
         match target {
             // A hidden-network add that matched an existing saved Wi-Fi
@@ -262,22 +344,36 @@ impl App {
             Target::HiddenProfile {
                 uuid, interface, ..
             } if matches!(error, AppError::AuthFailed) => {
-                RetryPlan::Password(Target::WifiProfile {
-                    uuid: *uuid,
-                    interface: interface.clone(),
-                })
+                if self.saved_wifi_agent_owned(*uuid) {
+                    RetryPlan::Silent
+                } else {
+                    RetryPlan::Password(Target::WifiProfile {
+                        uuid: *uuid,
+                        interface: interface.clone(),
+                    })
+                }
             }
             Target::Wifi { security, .. } if security.needs_password() => {
                 RetryPlan::Password(target.clone())
             }
             // A retried saved profile that fails again must keep prompting,
-            // not silently re-activate with the same rejected secret.
-            Target::WifiProfile { .. } => RetryPlan::Password(target.clone()),
+            // not silently re-activate with the same rejected secret — unless
+            // its secret is agent-owned, where re-activation asks the agent.
+            Target::WifiProfile { uuid, .. } => {
+                if self.saved_wifi_agent_owned(*uuid) {
+                    RetryPlan::Silent
+                } else {
+                    RetryPlan::Password(target.clone())
+                }
+            }
             Target::Profile { uuid, interface } if matches!(error, AppError::AuthFailed) => {
                 let Some(profile) = self.data.find_saved_uuid(*uuid) else {
                     return RetryPlan::Silent;
                 };
                 if !matches!(profile.kind, SavedKind::Wifi { .. }) {
+                    return RetryPlan::Silent;
+                }
+                if profile.kind.wifi_psk_agent_owned() {
                     return RetryPlan::Silent;
                 }
                 RetryPlan::Password(Target::WifiProfile {
@@ -287,6 +383,14 @@ impl App {
             }
             _ => RetryPlan::Silent,
         }
+    }
+
+    /// Whether the saved profile `uuid` is a Wi-Fi profile with an agent-owned
+    /// PSK.
+    fn saved_wifi_agent_owned(&self, uuid: Uuid) -> bool {
+        self.data
+            .find_saved_uuid(uuid)
+            .is_some_and(|profile| profile.kind.wifi_psk_agent_owned())
     }
 
     fn apply_operation_result(
@@ -663,6 +767,51 @@ impl App {
                     mode
                 }
                 _ => Mode::Connect(ConnectFlow::InFlight(flow)),
+            },
+            ConnectFlow::AgentPassword(mut flow) => match action {
+                Action::Escape => {
+                    let (next, command) = flow.cancel();
+                    commands.push(command);
+                    Mode::Connect(ConnectFlow::InFlight(next))
+                }
+                Action::Enter => {
+                    if flow.input().is_empty() {
+                        self.toast("Password cannot be empty", ToastLevel::Warning, now);
+                        return Mode::Connect(ConnectFlow::AgentPassword(flow));
+                    }
+                    let (next, command) = flow.submit();
+                    commands.push(command);
+                    Mode::Connect(ConnectFlow::InFlight(next))
+                }
+                Action::Char(character) => {
+                    flow.input_mut().handle(InputRequest::InsertChar(character));
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                Action::Backspace => {
+                    flow.input_mut().handle(InputRequest::DeletePrevChar);
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                Action::Delete => {
+                    flow.input_mut().handle(InputRequest::DeleteNextChar);
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                Action::Left => {
+                    flow.input_mut().handle(InputRequest::GoToPrevChar);
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                Action::Right => {
+                    flow.input_mut().handle(InputRequest::GoToNextChar);
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                Action::Home => {
+                    flow.input_mut().handle(InputRequest::GoToStart);
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                Action::End => {
+                    flow.input_mut().handle(InputRequest::GoToEnd);
+                    Mode::Connect(ConnectFlow::AgentPassword(flow))
+                }
+                _ => Mode::Connect(ConnectFlow::AgentPassword(flow)),
             },
             ConnectFlow::Failed(flow) => match action {
                 Action::Escape => {
@@ -1205,6 +1354,20 @@ impl App {
     }
 }
 
+/// Whether a NetworkManager secret request belongs to an activation target.
+///
+/// Targets that carry a profile UUID match by UUID; a not-yet-saved Wi-Fi
+/// target matches by SSID.
+fn target_matches_request(target: &Target, connection: Uuid, ssid: &str) -> bool {
+    match target {
+        Target::Profile { uuid, .. }
+        | Target::WifiProfile { uuid, .. }
+        | Target::HiddenProfile { uuid, .. } => *uuid == connection,
+        Target::Wifi { ssid: target, .. } => target == ssid,
+        Target::Vpn { .. } => false,
+    }
+}
+
 fn device_target(device: &Device) -> Option<Target> {
     match device.kind {
         DeviceKind::Wifi => device.active_uuid.map(|uuid| Target::Profile {
@@ -1303,7 +1466,7 @@ fn vpn_details(vpn: &VpnProfile) -> Vec<(String, String)> {
 
 fn saved_details(profile: &SavedProfile) -> Vec<(String, String)> {
     let kind = match &profile.kind {
-        SavedKind::Wifi { ssid } => format!("Wi-Fi ({ssid})"),
+        SavedKind::Wifi { ssid, .. } => format!("Wi-Fi ({ssid})"),
         other => other.label(),
     };
     vec![

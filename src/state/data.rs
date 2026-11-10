@@ -108,7 +108,9 @@ impl NetworkData {
     #[must_use]
     pub fn saved_wifi_profile(&self, ssid: &str, interface: Option<&str>) -> Option<&SavedProfile> {
         let matches = |profile: &&SavedProfile| match &profile.kind {
-            SavedKind::Wifi { ssid: saved_ssid } => saved_ssid == ssid,
+            SavedKind::Wifi {
+                ssid: saved_ssid, ..
+            } => saved_ssid == ssid,
             _ => false,
         };
         self.saved

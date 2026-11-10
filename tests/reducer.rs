@@ -5,15 +5,19 @@ mod common;
 use std::time::{Duration, Instant};
 
 use nmru::{
-    action::{Action, BackendEvent, Command, ControlFlow, Operation},
+    action::{
+        Action, BackendEvent, Command, ControlFlow, Operation, SecretAnswer, SecretRequestId,
+    },
+    app::App,
     nm::{AppError, Target},
     state::connect::{AttemptId, ConnectFlow},
     state::mode::Mode,
     state::scan::{SCAN_COOLDOWN, ScanState},
 };
 use pretty_assertions::assert_eq;
+use uuid::Uuid;
 
-use common::{HOME, OFFICE, app, select_saved, select_wifi};
+use common::{HOME, OFFICE, app, app_with_agent_owned_office, select_saved, select_wifi};
 
 fn now() -> Instant {
     Instant::now()
@@ -748,4 +752,233 @@ fn hidden_ssid_longer_than_32_bytes_is_rejected() {
     assert!(matches!(app.mode(), Mode::Editor(_)));
     let toast = app.toasts().iter().last().expect("validation toast");
     assert_eq!(toast.text(), "SSID cannot be longer than 32 bytes");
+}
+
+/// Connect to `neighbours` and feed it a matching secret request, leaving the
+/// app in `AgentPassword`. Returns the attempt and target of the activation.
+fn open_agent_prompt(app: &mut App, request: u64) -> (AttemptId, Target) {
+    select_wifi(app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(request),
+            connection: Uuid::from_u128(99),
+            ssid: "neighbours".into(),
+        },
+        now(),
+    );
+    assert!(
+        commands.is_empty(),
+        "a matching request must not be refused"
+    );
+    (AttemptId::new(attempt), target)
+}
+
+#[test]
+fn secret_request_for_current_attempt_opens_agent_prompt() {
+    let mut app = app();
+    let (attempt, _) = open_agent_prompt(&mut app, 7);
+
+    let Mode::Connect(ConnectFlow::AgentPassword(flow)) = app.mode() else {
+        panic!("expected the agent prompt");
+    };
+    assert_eq!(flow.attempt(), attempt);
+    assert_eq!(flow.ssid(), "neighbours");
+    assert_eq!(flow.request(), SecretRequestId::new(7));
+}
+
+#[test]
+fn agent_prompt_submit_sends_psk_and_resumes_the_attempt() {
+    let mut app = app();
+    let (attempt, _) = open_agent_prompt(&mut app, 7);
+
+    for character in "hunter2".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(flow)) if flow.attempt() == attempt
+    ));
+    match &dispatch.commands[0] {
+        Command::AnswerSecret { request, answer } => {
+            assert_eq!(*request, SecretRequestId::new(7));
+            match answer {
+                SecretAnswer::Psk(secret) => assert_eq!(secret.expose(), "hunter2"),
+                _ => panic!("expected a PSK answer"),
+            }
+        }
+        _ => panic!("expected AnswerSecret"),
+    }
+}
+
+#[test]
+fn agent_prompt_escape_cancels_the_request() {
+    let mut app = app();
+    let (attempt, _) = open_agent_prompt(&mut app, 7);
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(flow)) if flow.attempt() == attempt
+    ));
+    match &dispatch.commands[0] {
+        Command::AnswerSecret { request, answer } => {
+            assert_eq!(*request, SecretRequestId::new(7));
+            assert!(matches!(answer, SecretAnswer::Cancel));
+        }
+        _ => panic!("expected AnswerSecret"),
+    }
+}
+
+#[test]
+fn secret_request_cancellation_closes_the_prompt() {
+    let mut app = app();
+    let (attempt, _) = open_agent_prompt(&mut app, 7);
+
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequestCancelled {
+            request: SecretRequestId::new(7),
+        },
+        now(),
+    );
+    assert!(commands.is_empty());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(flow)) if flow.attempt() == attempt
+    ));
+}
+
+#[test]
+fn activation_result_while_prompting_closes_the_prompt() {
+    let mut app = app();
+    let (attempt, target) = open_agent_prompt(&mut app, 7);
+
+    let commands = app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt,
+            target,
+            result: Err(AppError::Timeout),
+        },
+        now(),
+    );
+    // The prompt closes and the attempt follows the normal failure path.
+    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::RefreshAll))
+    );
+}
+
+#[test]
+fn activation_success_while_prompting_returns_to_browse() {
+    let mut app = app();
+    let (attempt, target) = open_agent_prompt(&mut app, 7);
+
+    let commands = app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt,
+            target,
+            result: Ok(()),
+        },
+        now(),
+    );
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::RefreshAll))
+    );
+}
+
+#[test]
+fn secret_requests_outside_the_current_attempt_are_refused() {
+    let mut app = app();
+
+    // No connect flow at all.
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(1),
+            connection: Uuid::from_u128(1),
+            ssid: "elsewhere".into(),
+        },
+        now(),
+    );
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::AnswerSecret {
+            answer: SecretAnswer::NoSecrets,
+            ..
+        }]
+    ));
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+
+    // In flight, but the request belongs to a different network.
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    app.dispatch(Action::Enter, now());
+    let commands = app.handle_backend_event(
+        BackendEvent::SecretRequested {
+            request: SecretRequestId::new(2),
+            connection: Uuid::from_u128(1),
+            ssid: "elsewhere".into(),
+        },
+        now(),
+    );
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::AnswerSecret {
+            answer: SecretAnswer::NoSecrets,
+            ..
+        }]
+    ));
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+}
+
+#[test]
+fn agent_owned_profile_auth_failure_retries_silently() {
+    let mut app = app_with_agent_owned_office();
+    select_wifi(&mut app, "office");
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    assert!(matches!(target, Target::Profile { uuid, .. } if uuid == OFFICE));
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::AuthFailed),
+        },
+        now(),
+    );
+
+    // No automatic password prompt: NetworkManager will ask the agent again.
+    assert!(matches!(app.mode(), Mode::Connect(ConnectFlow::Failed(_))));
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+    match &dispatch.commands[0] {
+        Command::Activate { target, secret, .. } => {
+            assert!(matches!(target, Target::Profile { uuid, .. } if *uuid == OFFICE));
+            assert!(secret.is_none());
+        }
+        _ => panic!("expected Activate"),
+    }
 }

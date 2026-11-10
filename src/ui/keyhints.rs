@@ -62,6 +62,7 @@ fn hints(mode: &Mode, ui: &Ui) -> Vec<(&'static str, &'static str)> {
         Mode::Connect(ConnectFlow::NeedPassword(_)) => {
             vec![("⏎", "connect"), ("Esc", "cancel")]
         }
+        Mode::Connect(ConnectFlow::AgentPassword(_)) => vec![("⏎", "submit"), ("Esc", "cancel")],
         Mode::Connect(ConnectFlow::InFlight(_)) => vec![("Esc", "cancel connection")],
         Mode::Connect(ConnectFlow::Failed(_)) => vec![("⏎", "retry"), ("Esc", "close")],
         Mode::ConfirmForget(_) => vec![("⏎", "forget"), ("Esc", "cancel")],

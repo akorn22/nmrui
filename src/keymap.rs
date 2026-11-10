@@ -21,7 +21,9 @@ pub fn map_key(key: &KeyEvent, mode: &Mode) -> Option<Action> {
     match mode {
         Mode::Browse(_) => map_browse(key),
         Mode::Filter(_) => map_input(key),
-        Mode::Connect(ConnectFlow::NeedPassword(_)) => map_input(key),
+        Mode::Connect(ConnectFlow::NeedPassword(_) | ConnectFlow::AgentPassword(_)) => {
+            map_input(key)
+        }
         Mode::Connect(ConnectFlow::InFlight(_)) => match key.code {
             KeyCode::Esc => Some(Action::Escape),
             _ => None,

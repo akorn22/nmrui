@@ -26,6 +26,16 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
             let cursor = flow.input().cursor();
             draw_password(frame, ui, area, &target, value, cursor);
         }
+        Mode::Connect(ConnectFlow::AgentPassword(flow)) => {
+            draw_agent_password(
+                frame,
+                ui,
+                area,
+                flow.ssid(),
+                flow.input().value(),
+                flow.input().cursor(),
+            );
+        }
         Mode::Connect(ConnectFlow::InFlight(flow)) => {
             draw_in_flight(frame, ui, area, flow.target().label(), flow.started());
         }
@@ -122,6 +132,75 @@ fn draw_password(frame: &mut Frame, ui: &Ui, area: Rect, target: &str, value: &s
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             "Enter connect    Esc cancel",
+            Style::default().fg(theme.muted()),
+        )))
+        .alignment(Alignment::Center),
+        lines[3],
+    );
+}
+
+/// NetworkManager's own password request, visually distinct from nmru's
+/// connect prompt so the two are not confused.
+fn draw_agent_password(
+    frame: &mut Frame,
+    ui: &Ui,
+    area: Rect,
+    ssid: &str,
+    value: &str,
+    cursor: usize,
+) {
+    let theme = &ui.theme;
+    let rect = centered(area, 56.min(area.width.saturating_sub(4)), 9);
+    let block = modal_block(
+        format!(" NetworkManager · password for {ssid} "),
+        theme.yellow(),
+        theme,
+    );
+    let inner = block.inner(rect);
+    draw_shadow_and_clear(frame, rect, theme);
+    frame.render_widget(block, rect);
+    if inner.height < 4 {
+        return;
+    }
+
+    let lines = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {} ", theme.icons.lock),
+                Style::default().fg(theme.yellow()),
+            ),
+            Span::styled(
+                "NetworkManager is asking for the password",
+                Style::default().fg(theme.fg()),
+            ),
+        ])),
+        lines[0],
+    );
+
+    frame.render_widget(
+        Paragraph::new(input_line(
+            value,
+            cursor,
+            lines[1].width as usize,
+            true,
+            "enter password",
+            theme,
+        ))
+        .style(Style::default().bg(theme.surface())),
+        lines[1],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "Enter submit    Esc cancel",
             Style::default().fg(theme.muted()),
         )))
         .alignment(Alignment::Center),

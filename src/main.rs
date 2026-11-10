@@ -13,12 +13,12 @@ use crossterm::{
 };
 use futures::StreamExt;
 use nmru::{
-    action::{Action, Command, ControlFlow},
+    action::{Action, BackendEvent, Command, ControlFlow},
     app::App,
     cli::Cli,
     config::Config,
     keymap,
-    nm::{nmrs_backend::NmrsBackend, worker},
+    nm::{agent, nmrs_backend::NmrsBackend, worker},
     theme::Theme,
     ui::Ui,
 };
@@ -56,7 +56,24 @@ async fn main() -> color_eyre::Result<()> {
 
     let (command_tx, command_rx) = mpsc::channel(64);
     let (event_tx, mut event_rx) = mpsc::channel(64);
-    let worker_handle = tokio::spawn(worker::run(Arc::clone(&backend), command_rx, event_tx));
+    let (agent_tx, agent_rx) = mpsc::channel(8);
+    // Register the secret agent for the lifetime of the process. If it fails,
+    // the process still runs; only agent-owned Wi-Fi profiles cannot connect.
+    let agent_error = agent::start(event_tx.clone(), agent_rx).await;
+    let worker_handle = tokio::spawn(worker::run(
+        Arc::clone(&backend),
+        command_rx,
+        event_tx.clone(),
+        agent_tx,
+    ));
+
+    if let Some(error) = agent_error {
+        let _ = event_tx
+            .send(BackendEvent::AgentError {
+                message: format!("cannot register as secret agent: {error}"),
+            })
+            .await;
+    }
 
     let mut app = App::new(&config);
     let ui = Ui::new(theme);

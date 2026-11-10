@@ -453,6 +453,7 @@ impl Mode {
             Self::Browse(_) => "NORMAL",
             Self::Filter(_) => "FILTER",
             Self::Connect(ConnectFlow::NeedPassword(_)) => "PASSWORD",
+            Self::Connect(ConnectFlow::AgentPassword(_)) => "PASSWORD",
             Self::Connect(ConnectFlow::InFlight(_)) => "CONNECT",
             Self::Connect(ConnectFlow::Failed(_)) => "FAILED",
             Self::ConfirmForget(_) => "CONFIRM",
@@ -467,7 +468,10 @@ impl Mode {
     pub fn is_text_input(&self) -> bool {
         matches!(
             self,
-            Self::Filter(_) | Self::Connect(ConnectFlow::NeedPassword(_)) | Self::Editor(_)
+            Self::Filter(_)
+                | Self::Connect(ConnectFlow::NeedPassword(_))
+                | Self::Connect(ConnectFlow::AgentPassword(_))
+                | Self::Editor(_)
         )
     }
 

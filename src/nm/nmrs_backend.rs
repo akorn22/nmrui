@@ -11,7 +11,19 @@ use super::{
     WifiNetwork,
 };
 use nmrs::builders::WifiConnectionBuilder;
-use nmrs::{ActiveConnection, ConnectByUuidConfig, ConnectionError, NetworkManager, SettingsPatch};
+use nmrs::{
+    ActiveConnection, ConnectByUuidConfig, ConnectionError, NetworkManager, SettingsPatch,
+    TimeoutConfig,
+};
+
+/// How long to wait for a connection activation, including any time
+/// NetworkManager spends waiting for our secret agent to answer a password
+/// prompt.
+///
+/// Matches nmrs's own agent response timeout (120 s), so a user typing a Wi-Fi
+/// password is never cut off by the activation timeout. Ordinary connects may
+/// also wait this long, but Esc cancels an attempt that is in flight.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long to wait for NetworkManager to publish the active connection of an
 /// activation that was aborted while its request was already in flight.
@@ -27,8 +39,12 @@ pub struct NmrsBackend {
 
 impl NmrsBackend {
     /// Connect to the system bus.
+    ///
+    /// The connection timeout is raised so an activation can outlast a secret
+    /// agent prompt; the disconnect timeout keeps its nmrs default.
     pub async fn new() -> Result<Self, AppError> {
-        let nm = NetworkManager::new().await.map_err(|error| {
+        let config = TimeoutConfig::default().with_connection_timeout(CONNECTION_TIMEOUT);
+        let nm = NetworkManager::with_config(config).await.map_err(|error| {
             AppError::Backend(format!("cannot connect to NetworkManager: {error}"))
         })?;
         Ok(Self { nm })
@@ -556,7 +572,14 @@ fn hidden_wifi_patch() -> SettingsPatch {
 fn saved_kind(summary: &nmrs::SettingsSummary) -> SavedKind {
     use nmrs::SettingsSummary;
     match summary {
-        SettingsSummary::Wifi { ssid, .. } => SavedKind::Wifi { ssid: ssid.clone() },
+        SettingsSummary::Wifi { ssid, security, .. } => SavedKind::Wifi {
+            ssid: ssid.clone(),
+            // An agent-owned PSK is not stored in the profile; NetworkManager
+            // asks a secret agent for it, so a retry must re-activate.
+            agent_owned: security
+                .as_ref()
+                .is_some_and(|security| security.psk_agent_owned),
+        },
         SettingsSummary::Ethernet { .. } => SavedKind::Ethernet,
         SettingsSummary::Vpn { service_type, .. } => SavedKind::Vpn {
             provider: vpn_provider(service_type),

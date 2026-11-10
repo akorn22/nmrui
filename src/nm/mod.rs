@@ -1,5 +1,6 @@
 //! Domain types and the backend abstraction used by the UI worker.
 
+pub mod agent;
 pub mod nmrs_backend;
 pub mod worker;
 
@@ -324,10 +325,19 @@ impl WifiNetwork {
 /// Type of a saved NetworkManager connection profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavedKind {
-    Wifi { ssid: String },
+    Wifi {
+        ssid: String,
+        /// Whether `802-11-wireless-security.psk-flags` is agent-owned: the
+        /// stored PSK is ignored and NetworkManager asks a secret agent for it.
+        agent_owned: bool,
+    },
     Ethernet,
-    Vpn { provider: String },
-    Other { kind: String },
+    Vpn {
+        provider: String,
+    },
+    Other {
+        kind: String,
+    },
 }
 
 impl SavedKind {
@@ -358,6 +368,22 @@ impl SavedKind {
     #[must_use]
     pub fn is_ethernet(&self) -> bool {
         matches!(self, Self::Ethernet)
+    }
+
+    /// Whether the profile's Wi-Fi PSK is agent-owned.
+    ///
+    /// NetworkManager ignores a stored agent-owned secret and asks a secret
+    /// agent instead, so retrying such a profile must re-activate it rather
+    /// than write a new PSK into the profile.
+    #[must_use]
+    pub fn wifi_psk_agent_owned(&self) -> bool {
+        matches!(
+            self,
+            Self::Wifi {
+                agent_owned: true,
+                ..
+            }
+        )
     }
 }
 

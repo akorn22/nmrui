@@ -104,6 +104,7 @@ pub fn snapshot() -> Snapshot {
                 id: "home-5G".into(),
                 kind: SavedKind::Wifi {
                     ssid: "home-5G".into(),
+                    agent_owned: false,
                 },
                 autoconnect: true,
                 active: true,
@@ -115,6 +116,7 @@ pub fn snapshot() -> Snapshot {
                 id: "office".into(),
                 kind: SavedKind::Wifi {
                     ssid: "office".into(),
+                    agent_owned: false,
                 },
                 autoconnect: true,
                 active: false,
@@ -175,6 +177,21 @@ pub fn data() -> NetworkData {
 
 pub fn app() -> App {
     App::with_data(data(), &Config::default())
+}
+
+/// Like [`app`], but the `office` saved Wi-Fi profile has an agent-owned PSK.
+#[allow(dead_code)]
+pub fn app_with_agent_owned_office() -> App {
+    let mut data = data();
+    for profile in &mut data.saved {
+        if profile.uuid == OFFICE {
+            profile.kind = SavedKind::Wifi {
+                ssid: "office".into(),
+                agent_owned: true,
+            };
+        }
+    }
+    App::with_data(data, &Config::default())
 }
 
 pub fn select_wifi(app: &mut App, ssid: &str) {
