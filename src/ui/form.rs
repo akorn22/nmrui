@@ -9,7 +9,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::state::form::{Field, FieldKey, ProfileEditor, Section};
+use crate::state::form::{EditBuffer, Field, FieldKey, FormState, ProfileEditor, Section};
 use crate::theme::Theme;
 use crate::ui::Ui;
 use crate::ui::columns::{fit, pad};
@@ -29,7 +29,7 @@ pub fn draw(frame: &mut Frame, ui: &Ui, area: Rect, editor: &ProfileEditor) {
         None => " Profile ".to_owned(),
     };
 
-    let rows = form_rows(form.fields());
+    let rows = form_rows(form);
     let body_height = rows.len() as u16;
     let rect = form_rect(area, body_height);
     let block = modal_block(title, theme.cyan(), theme);
@@ -125,10 +125,13 @@ enum FormRow {
     Error(usize),
 }
 
-fn form_rows(fields: &[Field]) -> Vec<FormRow> {
+fn form_rows(form: &FormState) -> Vec<FormRow> {
     let mut rows = Vec::new();
     let mut section = None;
-    for (index, field) in fields.iter().enumerate() {
+    for (index, field) in form.fields().iter().enumerate() {
+        if form.is_hidden(index) {
+            continue;
+        }
         if section != Some(field.section()) {
             section = Some(field.section());
             rows.push(FormRow::Section(field.section()));
@@ -144,7 +147,7 @@ fn form_rows(fields: &[Field]) -> Vec<FormRow> {
 fn field_line(
     field: &Field,
     index: usize,
-    editing: Option<(usize, &tui_input::Input)>,
+    editing: Option<(usize, EditBuffer<'_>)>,
     label_width: usize,
     width: u16,
     selected: bool,
@@ -169,19 +172,34 @@ fn field_line(
     ];
 
     let value_width = (width as usize).saturating_sub(3 + label_width + 2);
-    if let Some((edit_index, input)) = editing
-        && edit_index == index
-    {
-        spans
-            .extend(input_line(input.value(), input.cursor(), value_width, false, "", theme).spans);
-    } else {
-        let value = field.value();
-        let style = if field.is_read_only() {
-            Style::default().fg(theme.muted())
-        } else {
-            Style::default().fg(theme.fg())
-        };
-        spans.push(Span::styled(fit(&value, value_width), style));
+    match editing {
+        Some((edit_index, EditBuffer::Text(input))) if edit_index == index => {
+            spans.extend(
+                input_line(input.value(), input.cursor(), value_width, false, "", theme).spans,
+            );
+        }
+        Some((edit_index, EditBuffer::Secret(input))) if edit_index == index => {
+            spans.extend(
+                input_line(
+                    input.value(),
+                    input.cursor(),
+                    value_width,
+                    true,
+                    "unchanged",
+                    theme,
+                )
+                .spans,
+            );
+        }
+        _ => {
+            let value = field.display_value(theme.ascii);
+            let style = if field.is_read_only() {
+                Style::default().fg(theme.muted())
+            } else {
+                Style::default().fg(theme.fg())
+            };
+            spans.push(Span::styled(fit(&value, value_width), style));
+        }
     }
     Line::from(spans)
 }

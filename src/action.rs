@@ -122,6 +122,25 @@ pub enum AgentReply {
     Discard(SecretRequestId),
 }
 
+/// How a profile update should change the wallet.
+#[derive(Debug, Clone)]
+pub enum WalletChange {
+    /// Leave the wallet untouched.
+    None,
+    /// Store a new agent-owned password after the profile is updated.
+    Store(Secret),
+    /// Delete the profile's stored password after the profile is updated.
+    Delete,
+}
+
+impl WalletChange {
+    /// Whether the update leaves the wallet untouched.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
 /// Commands sent from the UI to the NetworkManager worker.
 #[derive(Debug)]
 pub enum Command {
@@ -161,6 +180,8 @@ pub enum Command {
     UpdateProfile {
         uuid: Uuid,
         map: crate::nm::RawSettings,
+        /// The wallet change to apply after a successful update.
+        wallet: WalletChange,
     },
     /// Answer a pending NetworkManager secret request.
     AnswerSecret {

@@ -13,11 +13,12 @@ use std::{
 };
 
 use nmrs::raw::zvariant::{OwnedValue, Str};
+use nmru::action::Secret;
 use nmru::nm::{
     AppError, BackendEvents, NetworkBackend, RawSettings, Snapshot, Target,
     profile::{
         self, Band, IpAddress, IpMethod, IpRoute, KeyMgmt, MacSetting, ParseWarning,
-        ProfileSettings, PskStorage,
+        ProfileSettings, PskStorage, SecurityEdit, SecurityMode,
     },
 };
 use uuid::Uuid;
@@ -33,7 +34,54 @@ fn ethernet_fixture() -> (RawSettings, ProfileSettings) {
 }
 
 fn write(raw: &RawSettings, before: &ProfileSettings, after: &ProfileSettings) -> RawSettings {
-    let valid = profile::validate(after).expect("edited model is valid");
+    let valid = profile::validate(before, after, None).expect("edited model is valid");
+    profile::edit_to_map(raw, before, &valid)
+}
+
+/// Validate a model as both the "before" and "after" state.
+fn validate(settings: &ProfileSettings) -> Result<profile::ValidProfile, Vec<profile::FieldError>> {
+    profile::validate(settings, settings, None)
+}
+
+fn flags(value: &OwnedValue) -> u32 {
+    u32::try_from(value.try_clone().expect("clone")).expect("u32")
+}
+
+fn wifi_fixture() -> (RawSettings, ProfileSettings) {
+    let raw = settings::load("wifi-hidden-sae.json");
+    let model = profile::parse(&raw).settings;
+    (raw, model)
+}
+
+/// The Wi-Fi fixture switched to WPA2 with a system-owned password.
+fn wpa2_system_fixture() -> (RawSettings, ProfileSettings) {
+    let mut raw = settings::load("wifi-hidden-sae.json");
+    let security = raw
+        .get_mut("802-11-wireless-security")
+        .expect("security section");
+    security.insert(
+        "key-mgmt".to_owned(),
+        OwnedValue::from(Str::from("wpa-psk")),
+    );
+    security.remove("psk-flags");
+    let model = profile::parse(&raw).settings;
+    (raw, model)
+}
+
+/// The Wi-Fi fixture with its security section and reference key removed.
+fn open_fixture() -> (RawSettings, ProfileSettings) {
+    let mut raw = settings::load("wifi-hidden-sae.json");
+    raw.remove("802-11-wireless-security");
+    raw.get_mut("802-11-wireless")
+        .expect("wireless section")
+        .remove("security");
+    let model = profile::parse(&raw).settings;
+    (raw, model)
+}
+
+/// Validate `edit` against `before` and write the result over `raw`.
+fn edit_security(raw: &RawSettings, before: &ProfileSettings, edit: &SecurityEdit) -> RawSettings {
+    let valid = profile::validate(before, before, Some(edit)).expect("security edit is valid");
     profile::edit_to_map(raw, before, &valid)
 }
 
@@ -238,10 +286,7 @@ fn validate_accepts_the_fixtures() {
     for name in ["ethernet-static.json", "wifi-hidden-sae.json"] {
         let raw = settings::load(name);
         let model = profile::parse(&raw).settings;
-        assert!(
-            profile::validate(&model).is_ok(),
-            "fixture {name} should validate"
-        );
+        assert!(validate(&model).is_ok(), "fixture {name} should validate");
     }
 }
 
@@ -255,7 +300,7 @@ fn validate_rejects_each_broken_rule() {
     let (_, model) = ethernet_fixture();
     let mut broken = model.clone();
     broken.connection.id = "   ".to_owned();
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"connection.id"));
 
     // SSID length.
@@ -264,7 +309,7 @@ fn validate_rejects_each_broken_rule() {
         ssid: Vec::new(),
         ..Default::default()
     });
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"802-11-wireless.ssid"));
 
     let mut broken = model.clone();
@@ -272,7 +317,7 @@ fn validate_rejects_each_broken_rule() {
         ssid: vec![0u8; 33],
         ..Default::default()
     });
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"802-11-wireless.ssid"));
 
     // IPv4 prefix out of range.
@@ -281,7 +326,7 @@ fn validate_rejects_each_broken_rule() {
         address: Ipv4Addr::new(10, 0, 0, 1),
         prefix: 33,
     }];
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"ipv4.addresses"));
 
     // IPv6 prefix out of range.
@@ -290,32 +335,32 @@ fn validate_rejects_each_broken_rule() {
         address: "fd00::1".parse().unwrap(),
         prefix: 129,
     }];
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"ipv6.addresses"));
 
     // Manual method with no addresses.
     let mut broken = model.clone();
     broken.ipv4.method = IpMethod::Manual;
     broken.ipv4.addresses = Vec::new();
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"ipv4.addresses"));
 
     // Gateway of the wrong family.
     let mut broken = model.clone();
     broken.ipv4.gateway = Some("fd00::1".to_owned());
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"ipv4.gateway"));
 
     // MAC syntax.
     let mut broken = model.clone();
     broken.ethernet.as_mut().unwrap().assigned_mac = Some(MacSetting::Other("nope".to_owned()));
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"802-3-ethernet.assigned-mac-address"));
 
     // MTU too small.
     let mut broken = model.clone();
     broken.ethernet.as_mut().unwrap().mtu = Some(67);
-    let errors = profile::validate(&broken).unwrap_err();
+    let errors = validate(&broken).unwrap_err();
     assert!(fields(&errors).contains(&"802-3-ethernet.mtu"));
 }
 
@@ -336,7 +381,7 @@ fn validate_accepts_boundary_values() {
         address: "fd00::1".parse().unwrap(),
         prefix: 128,
     }];
-    assert!(profile::validate(&model).is_ok());
+    assert!(validate(&model).is_ok());
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +523,311 @@ fn editing_never_touches_secrets() {
         text(&out["802-11-wireless-security"]["psk"]),
         "super-secret"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Security edit to map
+// ---------------------------------------------------------------------------
+
+#[test]
+fn open_to_wpa2_system_adds_the_section_and_reference() {
+    let (raw, model) = open_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa2,
+        storage: PskStorage::System,
+        new_psk: Some(Secret::new("correct horse".into())),
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+    let security = &out["802-11-wireless-security"];
+
+    assert_eq!(text(&security["key-mgmt"]), "wpa-psk");
+    assert_eq!(flags(&security["psk-flags"]), 0);
+    assert_eq!(text(&security["psk"]), "correct horse");
+    assert_eq!(
+        text(&out["802-11-wireless"]["security"]),
+        "802-11-wireless-security"
+    );
+    // The original had no security section at all.
+    assert!(!raw.contains_key("802-11-wireless-security"));
+    assert!(!raw["802-11-wireless"].contains_key("security"));
+}
+
+#[test]
+fn open_to_wpa3_wallet_adds_the_section_without_a_psk() {
+    let (raw, model) = open_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::Wallet,
+        new_psk: Some(Secret::new("hunter2!".into())),
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+    let security = &out["802-11-wireless-security"];
+
+    assert_eq!(text(&security["key-mgmt"]), "sae");
+    assert_eq!(flags(&security["psk-flags"]), 1);
+    assert!(!security.contains_key("psk"));
+    assert_eq!(
+        text(&out["802-11-wireless"]["security"]),
+        "802-11-wireless-security"
+    );
+}
+
+#[test]
+fn wpa2_to_wpa3_changes_only_the_key_management() {
+    let (raw, model) = wpa2_system_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::System,
+        new_psk: None,
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+
+    let mut expected = raw.clone();
+    expected
+        .get_mut("802-11-wireless-security")
+        .expect("security section")
+        .insert("key-mgmt".to_owned(), OwnedValue::from(Str::from("sae")));
+    assert_eq!(out, expected);
+    assert_eq!(text(&out["802-11-wireless-security"]["key-mgmt"]), "sae");
+}
+
+#[test]
+fn changing_storage_to_system_writes_psk_flags_and_the_password() {
+    let (raw, model) = wifi_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::System,
+        new_psk: Some(Secret::new("newpass1".into())),
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+    let security = &out["802-11-wireless-security"];
+
+    assert_eq!(flags(&security["psk-flags"]), 0);
+    assert_eq!(text(&security["psk"]), "newpass1");
+    // The mode is unchanged, so key-mgmt stays the fixture's SAE.
+    assert_eq!(text(&security["key-mgmt"]), "sae");
+
+    let mut expected = raw.clone();
+    let expected_security = expected
+        .get_mut("802-11-wireless-security")
+        .expect("security section");
+    expected_security.insert("psk-flags".to_owned(), OwnedValue::from(0u32));
+    expected_security.insert("psk".to_owned(), OwnedValue::from(Str::from("newpass1")));
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn a_new_wallet_password_is_not_written_to_the_map() {
+    let (raw, model) = wifi_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::Wallet,
+        new_psk: Some(Secret::new("newpass1".into())),
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+
+    // Wallet storage and the mode are unchanged, so the map is byte-identical:
+    // the worker stores the password instead.
+    assert_eq!(out, raw);
+    assert!(!out["802-11-wireless-security"].contains_key("psk"));
+}
+
+#[test]
+fn changing_storage_to_wallet_or_ask_never_writes_a_psk() {
+    let (raw, model) = wpa2_system_fixture();
+    for (storage, expected_flags) in [(PskStorage::Wallet, 1), (PskStorage::AskEveryTime, 2)] {
+        let edit = SecurityEdit {
+            mode: SecurityMode::Wpa2,
+            storage,
+            new_psk: Some(Secret::new("newpass1".into())),
+        };
+
+        let out = edit_security(&raw, &model, &edit);
+        let security = &out["802-11-wireless-security"];
+
+        assert_eq!(flags(&security["psk-flags"]), expected_flags);
+        assert!(
+            !security.contains_key("psk"),
+            "{storage:?} must not write a psk"
+        );
+        assert_eq!(text(&security["key-mgmt"]), "wpa-psk");
+    }
+}
+
+#[test]
+fn a_new_system_password_writes_only_the_psk() {
+    let (raw, model) = wpa2_system_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa2,
+        storage: PskStorage::System,
+        new_psk: Some(Secret::new("newpass1".into())),
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+
+    let mut expected = raw.clone();
+    expected
+        .get_mut("802-11-wireless-security")
+        .expect("security section")
+        .insert("psk".to_owned(), OwnedValue::from(Str::from("newpass1")));
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn setting_open_removes_the_section_and_the_reference() {
+    let (raw, model) = wifi_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Open,
+        storage: PskStorage::System,
+        new_psk: None,
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+
+    assert!(!out.contains_key("802-11-wireless-security"));
+    assert!(!out["802-11-wireless"].contains_key("security"));
+
+    let mut expected = raw.clone();
+    expected.remove("802-11-wireless-security");
+    expected
+        .get_mut("802-11-wireless")
+        .expect("wireless section")
+        .remove("security");
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn changing_storage_preserves_the_extra_psk_flag_bits() {
+    let mut raw = settings::load("wifi-hidden-sae.json");
+    raw.get_mut("802-11-wireless-security")
+        .expect("security section")
+        .insert("psk-flags".to_owned(), OwnedValue::from(5u32));
+    let model = profile::parse(&raw).settings;
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::System,
+        new_psk: Some(Secret::new("newpass1".into())),
+    };
+
+    let out = edit_security(&raw, &model, &edit);
+    let security = &out["802-11-wireless-security"];
+
+    // System storage (0) keeps the extra `0x4` bit from the fixture.
+    assert_eq!(flags(&security["psk-flags"]), 4);
+    assert_eq!(text(&security["psk"]), "newpass1");
+}
+
+// ---------------------------------------------------------------------------
+// Security validation
+// ---------------------------------------------------------------------------
+
+fn security_errors(model: &ProfileSettings, edit: &SecurityEdit) -> Vec<profile::FieldError> {
+    profile::validate(model, model, Some(edit)).expect_err("the edit should be rejected")
+}
+
+#[test]
+fn leaving_open_requires_a_password() {
+    let (_, model) = open_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa2,
+        storage: PskStorage::System,
+        new_psk: None,
+    };
+
+    let errors = security_errors(&model, &edit);
+    assert_eq!(fields(&errors), vec!["802-11-wireless-security.psk"]);
+    assert_eq!(errors[0].message, "a password is required to enable WPA2");
+}
+
+#[test]
+fn changing_storage_to_system_requires_a_password() {
+    let (_, model) = wifi_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::System,
+        new_psk: None,
+    };
+
+    let errors = security_errors(&model, &edit);
+    assert_eq!(
+        errors[0].message,
+        "a password is required for system storage"
+    );
+}
+
+#[test]
+fn changing_storage_to_wallet_requires_a_password() {
+    let (_, model) = wpa2_system_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa2,
+        storage: PskStorage::Wallet,
+        new_psk: None,
+    };
+
+    let errors = security_errors(&model, &edit);
+    assert_eq!(
+        errors[0].message,
+        "a password is required for wallet storage"
+    );
+}
+
+#[test]
+fn switching_to_ask_or_open_needs_no_password() {
+    let (_, model) = wifi_fixture();
+    for mode in [SecurityMode::Wpa3, SecurityMode::Open] {
+        let edit = SecurityEdit {
+            mode,
+            storage: PskStorage::AskEveryTime,
+            new_psk: None,
+        };
+        assert!(
+            profile::validate(&model, &model, Some(&edit)).is_ok(),
+            "{mode:?} with ask-every-time should not need a password"
+        );
+    }
+}
+
+#[test]
+fn an_unchanged_mode_and_storage_needs_no_password() {
+    let (_, model) = wifi_fixture();
+    let edit = SecurityEdit {
+        mode: SecurityMode::Wpa3,
+        storage: PskStorage::Wallet,
+        new_psk: None,
+    };
+
+    assert!(profile::validate(&model, &model, Some(&edit)).is_ok());
+}
+
+#[test]
+fn a_new_password_must_be_8_to_63_characters_or_64_hex_digits() {
+    let (_, model) = wifi_fixture();
+    let check = |psk: &str| {
+        let edit = SecurityEdit {
+            mode: SecurityMode::Wpa3,
+            storage: PskStorage::Wallet,
+            new_psk: Some(Secret::new(psk.to_owned())),
+        };
+        profile::validate(&model, &model, Some(&edit))
+    };
+
+    assert!(check("1234567").is_err(), "seven characters is too short");
+    assert!(check("12345678").is_ok(), "eight characters is the minimum");
+    assert!(
+        check(&"a".repeat(63)).is_ok(),
+        "63 characters is the maximum"
+    );
+    assert!(check(&"a".repeat(64)).is_ok(), "64 hex digits are accepted");
+    assert!(
+        check(&"g".repeat(64)).is_err(),
+        "64 non-hex digits are too long"
+    );
+    assert!(check(&"a".repeat(65)).is_err(), "65 characters is too long");
 }
 
 // ---------------------------------------------------------------------------

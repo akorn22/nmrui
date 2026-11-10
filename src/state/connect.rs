@@ -62,8 +62,29 @@ impl SecretInput {
         self.value().is_empty()
     }
 
+    /// Consume the buffer into a [`Secret`], or `None` when it is empty.
+    ///
+    /// The buffer is wiped as it is taken.
+    #[must_use]
+    pub fn into_secret(mut self) -> Option<Secret> {
+        let value = self.input.value_and_reset();
+        if value.is_empty() {
+            None
+        } else {
+            Some(Secret::new(value))
+        }
+    }
+
     fn take(mut self) -> String {
         self.input.value_and_reset()
+    }
+}
+
+impl Clone for SecretInput {
+    fn clone(&self) -> Self {
+        Self {
+            input: self.input.clone(),
+        }
     }
 }
 

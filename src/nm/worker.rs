@@ -12,7 +12,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::action::{AgentReply, BackendEvent, Command, Operation, Secret};
+use crate::action::{AgentReply, BackendEvent, Command, Operation, Secret, WalletChange};
 use crate::nm::secrets::SecretStore;
 use crate::nm::{AppError, NetworkBackend};
 
@@ -196,19 +196,48 @@ async fn handle_command<B: NetworkBackend>(
             let result = backend.profile_settings(uuid).await;
             send(event_tx, BackendEvent::ProfileLoaded { uuid, result }).await;
         }
-        Command::UpdateProfile { uuid, map } => {
+        Command::UpdateProfile { uuid, map, wallet } => {
             let name = crate::nm::profile::parse(&map).settings.connection.id;
             let result = backend.update_profile(uuid, map).await;
             let ok = result.is_ok();
             send(
                 event_tx,
                 BackendEvent::OperationResult {
-                    operation: Operation::UpdateProfile { name },
+                    operation: Operation::UpdateProfile { name: name.clone() },
                     result,
                 },
             )
             .await;
             if ok {
+                match wallet {
+                    WalletChange::Store(psk) => {
+                        if let Err(error) = store.store_psk(uuid, &name, &psk).await {
+                            send(
+                                event_tx,
+                                BackendEvent::WalletProblem {
+                                    message: format!("could not save password to wallet: {error}"),
+                                    unavailable: false,
+                                },
+                            )
+                            .await;
+                        }
+                    }
+                    WalletChange::Delete => {
+                        if let Err(error) = store.delete(uuid).await {
+                            send(
+                                event_tx,
+                                BackendEvent::WalletProblem {
+                                    message: format!(
+                                        "could not delete password from wallet: {error}"
+                                    ),
+                                    unavailable: false,
+                                },
+                            )
+                            .await;
+                        }
+                    }
+                    WalletChange::None => {}
+                }
                 refresh(backend, event_tx).await;
             }
         }

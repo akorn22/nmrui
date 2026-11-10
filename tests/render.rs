@@ -196,6 +196,26 @@ fn profile_editor_wifi_error() {
 }
 
 #[test]
+fn profile_editor_security_editable() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    open_profile_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+    form_editor(&mut app).set_text(FieldKey::SecurityPassword, "hunter2!!");
+    form_editor(&mut app).set_cursor(FieldKey::SecurityPassword);
+    assert_snapshot!(render(&app, 100, 34, false));
+}
+
+#[test]
+fn profile_editor_security_open() {
+    let mut app = app();
+    select_saved(&mut app, "office");
+    open_profile_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+    form_editor(&mut app).set_choice(FieldKey::SecurityKeyMgmt, 0);
+    form_editor(&mut app).set_cursor(FieldKey::SecurityKeyMgmt);
+    assert_snapshot!(render(&app, 100, 34, false));
+}
+
+#[test]
 fn profile_editor_hint_bar_keeps_save_and_close() {
     let mut app = app();
     select_saved(&mut app, "Wired connection 1");

@@ -17,7 +17,8 @@ expression: "render(&app, 100, 30, false)"
 │ │   MAC                   random                                                               │ │
 │ │   MTU                                                                                        │ │
 │ │── Security ──────────────────────────────────────────────────────────────────────────────────│ │
-│ │   Key management        sae                                                                  │ │
+│ │   Mode                  WPA3                                                                 │ │
+│ │   Password                                                                                   │ │
 │ │   Password storage      Wallet                                                               │ │
 │ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
 │ │   Method                auto                                                                 │ │
@@ -28,7 +29,6 @@ expression: "render(&app, 100, 30, false)"
 │ │   Routes                                                                                     │ │
 │ │   Ignore automatic DNS  off                                                                  │ │
 │ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
-│ │   Method                disabled                                                             │ │
-╰─│   Addresses                                                                                  │─╯
+╰─│   Method                disabled                                                             │─╯
  E╰──────────────────────────────────────────────────────────────────────────────────────────────╯
  Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Space toggle   l next choice

@@ -18,7 +18,8 @@ expression: "render(&app, 100, 30, false)"
 │ │ • MTU                   not-a-number                                                         │ │
 │ │                         MTU must be a whole number                                           │ │
 │ │── Security ──────────────────────────────────────────────────────────────────────────────────│ │
-│ │   Key management        sae                                                                  │ │
+│ │   Mode                  WPA3                                                                 │ │
+│ │   Password                                                                                   │ │
 │ │   Password storage      Wallet                                                               │ │
 │ │── IPv4 ──────────────────────────────────────────────────────────────────────────────────────│ │
 │ │   Method                auto                                                                 │ │
@@ -28,7 +29,6 @@ expression: "render(&app, 100, 30, false)"
 │ │   Search domains                                                                             │ │
 │ │   Routes                                                                                     │ │
 │ │   Ignore automatic DNS  off                                                                  │ │
-│ │── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│ │
-╰─│   Method                disabled                                                             │─╯
+╰─│── IPv6 ──────────────────────────────────────────────────────────────────────────────────────│─╯
  E╰──────────────────────────────────────────────────────────────────────────────────────────────╯
  Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field   Space toggle   l next choice

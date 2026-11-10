@@ -1,24 +1,30 @@
 //! Worker tests against a controllable fake backend.
 
 use std::{
+    collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use futures::stream;
+use nmrs::raw::zvariant::{OwnedValue, Str};
 use nmru::{
-    action::{AgentReply, BackendEvent, Command, Operation, SecretAnswer, SecretRequestId},
+    action::{
+        AgentReply, BackendEvent, Command, Operation, Secret, SecretAnswer, SecretRequestId,
+        WalletChange,
+    },
     nm::worker,
     nm::{
         AppError, BackendEvents, NetworkBackend, RawSettings, SecurityKind, Snapshot, Target,
-        secrets::{FakeStore, SecretStore},
+        secrets::{FakeMode, FakeStore, SecretStore},
     },
     state::connect::AttemptId,
 };
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -30,6 +36,7 @@ struct FakeBackend {
     mode: Mode,
     started: mpsc::UnboundedSender<()>,
     deactivations: AtomicUsize,
+    update_fails: AtomicBool,
     nudges: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
     ready: Mutex<Option<mpsc::UnboundedSender<()>>>,
 }
@@ -41,6 +48,7 @@ impl FakeBackend {
             mode,
             started,
             deactivations: AtomicUsize::new(0),
+            update_fails: AtomicBool::new(false),
             nudges: Mutex::new(None),
             ready: Mutex::new(None),
         });
@@ -64,10 +72,15 @@ impl FakeBackend {
             mode,
             started,
             deactivations: AtomicUsize::new(0),
+            update_fails: AtomicBool::new(false),
             nudges: Mutex::new(Some(nudge_rx)),
             ready: Mutex::new(Some(ready_tx)),
         });
         (backend, started_rx, nudge_tx, ready_rx)
+    }
+
+    fn fail_updates(&self) {
+        self.update_fails.store(true, Ordering::SeqCst);
     }
 }
 
@@ -118,7 +131,11 @@ impl NetworkBackend for FakeBackend {
         _uuid: uuid::Uuid,
         _settings: RawSettings,
     ) -> Result<(), AppError> {
-        Ok(())
+        if self.update_fails.load(Ordering::SeqCst) {
+            Err(AppError::Message("update refused".into()))
+        } else {
+            Ok(())
+        }
     }
 
     async fn events(&self) -> Result<BackendEvents, AppError> {
@@ -394,6 +411,133 @@ async fn forget_deletes_the_stored_password() {
     // The refresh snapshot follows the delete.
     let _ = harness.event().await;
     assert_eq!(harness.store.deleted(), vec![uuid]);
+
+    harness.shutdown().await;
+}
+
+fn profile_map(id: &str) -> RawSettings {
+    let mut connection = HashMap::new();
+    connection.insert("id".to_owned(), OwnedValue::from(Str::from(id)));
+    let mut map = RawSettings::new();
+    map.insert("connection".to_owned(), connection);
+    map
+}
+
+async fn expect_update_result(harness: &mut Harness) {
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert!(matches!(operation, Operation::UpdateProfile { .. }));
+            assert_eq!(result, Ok(()));
+        }
+        _ => panic!("expected UpdateProfile OperationResult"),
+    }
+}
+
+#[tokio::test]
+async fn update_profile_stores_a_wallet_password_after_success() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+    let uuid = Uuid::from_u128(42);
+
+    harness
+        .command(Command::UpdateProfile {
+            uuid,
+            map: profile_map("home"),
+            wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+        })
+        .await;
+
+    expect_update_result(&mut harness).await;
+    // The refresh snapshot follows the wallet write.
+    let _ = harness.event().await;
+    assert_eq!(
+        harness.store.stored(),
+        vec![(uuid, "home".to_owned(), "hunter2!!".to_owned())]
+    );
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn update_profile_deletes_the_wallet_password_after_success() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(backend);
+    let uuid = Uuid::from_u128(43);
+
+    harness
+        .command(Command::UpdateProfile {
+            uuid,
+            map: profile_map("home"),
+            wallet: WalletChange::Delete,
+        })
+        .await;
+
+    expect_update_result(&mut harness).await;
+    let _ = harness.event().await;
+    assert_eq!(harness.store.deleted(), vec![uuid]);
+    assert!(harness.store.stored().is_empty());
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_update_does_not_touch_the_wallet() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    backend.fail_updates();
+    let mut harness = Harness::start(backend);
+    let uuid = Uuid::from_u128(44);
+
+    harness
+        .command(Command::UpdateProfile {
+            uuid,
+            map: profile_map("home"),
+            wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert!(matches!(operation, Operation::UpdateProfile { .. }));
+            assert!(result.is_err());
+        }
+        _ => panic!("expected a failed UpdateProfile"),
+    }
+    assert!(harness.store.stored().is_empty());
+    assert!(harness.store.deleted().is_empty());
+
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_wallet_failure_after_update_is_a_warning_toast() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let store = Arc::new(FakeStore::new());
+    store.set_mode(FakeMode::Unavailable);
+    let mut harness = Harness::start_with_store(backend, store);
+    let uuid = Uuid::from_u128(45);
+
+    harness
+        .command(Command::UpdateProfile {
+            uuid,
+            map: profile_map("home"),
+            wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+        })
+        .await;
+
+    // The profile update itself still succeeds.
+    expect_update_result(&mut harness).await;
+    match harness.event().await {
+        BackendEvent::WalletProblem {
+            message,
+            unavailable,
+        } => {
+            assert!(!unavailable);
+            assert!(message.starts_with("could not save password to wallet"));
+        }
+        _ => panic!("expected a wallet warning"),
+    }
+    // The refresh snapshot still follows.
+    let _ = harness.event().await;
 
     harness.shutdown().await;
 }

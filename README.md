@@ -28,8 +28,9 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 
 - Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE), hidden-network joins,
   disconnect, forget, and saved-profile activation
-- A shared add/edit profile editor for hidden-network joins and saved-profile
-  renaming (`connection.id`), plus autoconnect toggle
+- A shared add/edit profile editor for hidden-network joins, saved-profile
+  renaming (`connection.id`), autoconnect, and Wi-Fi security (mode, password,
+  password storage)
 - Ethernet interface listing with link state, IP address, and saved-profile
   activation
 - Saved WireGuard / OpenVPN profile activation and deactivation
@@ -152,6 +153,37 @@ All of this only applies to profiles whose password is agent-owned
 (`802-11-wireless-security.psk-flags=1`). For system-owned passwords
 (`psk-flags=0`, which is what new profiles get today) NetworkManager keeps the
 password itself and never asks an agent.
+
+### Editing Wi-Fi security
+
+The saved-profile editor's **Security** section is editable for personal Wi-Fi
+profiles (it stays read-only when `key-mgmt` is WEP, enterprise or another mode
+nmru does not model). It has three fields:
+
+| Field | Values |
+|---|---|
+| Mode | Open, WPA2 (`wpa-psk`), WPA3 (`sae`) |
+| Password | masked; never pre-filled because `GetSettings` has no secrets |
+| Password storage | System (`psk-flags=0`), Wallet (`psk-flags=1`), Ask every time (`psk-flags=2`) |
+
+Choosing **Open** removes the whole `802-11-wireless-security` section and the
+`802-11-wireless.security` reference key. Moving from Open to WPA2/WPA3 adds
+them back. A WPA2/WPA3 profile needs a password of 8–63 characters (or exactly
+64 hexadecimal digits) when one has to be written: when the mode leaves Open, or
+when the storage changes to System or Wallet. Switching to Ask every time or to
+Open needs no password, and in edit mode an empty password field means
+"unchanged" while neither the mode nor the storage changes.
+
+A **System** password is written into the profile; a **Wallet** password is not
+put in the profile map but saved through the secret agent into the Secret
+Service. Leaving Wallet (for System or Ask every time) deletes the stored wallet
+item. A wallet failure only shows a warning toast — the profile update itself
+still succeeds.
+
+NetworkManager does not delete a previously stored system password when a
+profile switches to Wallet or Ask every time (`psk-flags` 1 or 2). Switching
+back to System brings that old password back. This is known NetworkManager
+behaviour; nmru does not try to purge it.
 
 ### Configurable keys
 

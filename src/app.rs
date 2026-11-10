@@ -1162,39 +1162,25 @@ impl App {
                 Action::Enter => editor.commit_edit(),
                 Action::Escape => editor.cancel_edit(),
                 Action::Char(character) => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::InsertChar(character));
-                    }
+                    editor.handle_input(InputRequest::InsertChar(character));
                 }
                 Action::Backspace => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::DeletePrevChar);
-                    }
+                    editor.handle_input(InputRequest::DeletePrevChar);
                 }
                 Action::Delete => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::DeleteNextChar);
-                    }
+                    editor.handle_input(InputRequest::DeleteNextChar);
                 }
                 Action::Left => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::GoToPrevChar);
-                    }
+                    editor.handle_input(InputRequest::GoToPrevChar);
                 }
                 Action::Right => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::GoToNextChar);
-                    }
+                    editor.handle_input(InputRequest::GoToNextChar);
                 }
                 Action::Home => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::GoToStart);
-                    }
+                    editor.handle_input(InputRequest::GoToStart);
                 }
                 Action::End => {
-                    if let Some(input) = editor.input_mut() {
-                        input.handle(InputRequest::GoToEnd);
-                    }
+                    editor.handle_input(InputRequest::GoToEnd);
                 }
                 _ => {}
             }
@@ -1228,13 +1214,14 @@ impl App {
             Action::SaveProfile => match editor.prepare_save() {
                 Err(_) => {}
                 Ok(save) => {
-                    if &save.map == editor.original() {
+                    if &save.map == editor.original() && save.wallet.is_none() {
                         self.toast("No changes", ToastLevel::Info, now);
                         return editor.into_mode();
                     }
                     commands.push(Command::UpdateProfile {
                         uuid: save.uuid,
                         map: save.map,
+                        wallet: save.wallet,
                     });
                     self.toast(format!("Saving {}…", save.name), ToastLevel::Info, now);
                     return editor.into_mode();

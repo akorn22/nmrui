@@ -12,13 +12,15 @@
 
 use std::{fmt::Display, str::FromStr};
 
-use tui_input::Input;
+use tui_input::{Input, InputRequest};
 use uuid::Uuid;
 
+use crate::action::{Secret, WalletChange};
 use crate::nm::profile::{
     self, Band, IpAddress, IpMethod, IpRoute, IpSettings, MacSetting, ProfileSettings, PskStorage,
-    RawSettings, ValidProfile,
+    RawSettings, SecurityEdit, SecurityMode, ValidProfile,
 };
+use crate::state::connect::SecretInput;
 use crate::state::mode::{Browse, Mode};
 
 /// A section heading in the form.  Sections are only built for settings the
@@ -61,6 +63,7 @@ pub enum FieldKey {
     WifiMac,
     WifiMtu,
     SecurityKeyMgmt,
+    SecurityPassword,
     SecurityStorage,
     EthernetMtu,
     EthernetMac,
@@ -96,6 +99,7 @@ impl FieldKey {
             Self::WifiMac => "802-11-wireless.assigned-mac-address",
             Self::WifiMtu => "802-11-wireless.mtu",
             Self::SecurityKeyMgmt => "802-11-wireless-security.key-mgmt",
+            Self::SecurityPassword => "802-11-wireless-security.psk",
             Self::SecurityStorage => "802-11-wireless-security.psk-flags",
             Self::EthernetMtu => "802-3-ethernet.mtu",
             Self::EthernetMac => "802-3-ethernet.assigned-mac-address",
@@ -131,6 +135,7 @@ impl FieldKey {
             "802-11-wireless.assigned-mac-address" => Self::WifiMac,
             "802-11-wireless.mtu" => Self::WifiMtu,
             "802-11-wireless-security.key-mgmt" => Self::SecurityKeyMgmt,
+            "802-11-wireless-security.psk" => Self::SecurityPassword,
             "802-11-wireless-security.psk-flags" => Self::SecurityStorage,
             "802-3-ethernet.mtu" => Self::EthernetMtu,
             "802-3-ethernet.assigned-mac-address" => Self::EthernetMac,
@@ -188,21 +193,38 @@ impl Choice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FieldKind {
     Text,
+    Secret,
     Toggle,
     Choice(Vec<Choice>),
     ReadOnly,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum FieldValue {
     Text(String),
+    Secret(Option<Secret>),
     Toggle(bool),
     Choice(usize),
     ReadOnly(String),
 }
 
+impl PartialEq for FieldValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(left), Self::Text(right))
+            | (Self::ReadOnly(left), Self::ReadOnly(right)) => left == right,
+            // A secret is only compared by presence: two secrets never compare
+            // equal by content, and the initial value is always `None`.
+            (Self::Secret(left), Self::Secret(right)) => left.is_some() == right.is_some(),
+            (Self::Toggle(left), Self::Toggle(right)) => left == right,
+            (Self::Choice(left), Self::Choice(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
 /// One row in the form.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Field {
     key: FieldKey,
     label: String,
@@ -269,6 +291,19 @@ impl Field {
         }
     }
 
+    /// A masked password field that always starts empty.
+    fn secret(key: FieldKey, label: &str, section: Section) -> Self {
+        Self {
+            key,
+            label: label.to_owned(),
+            section,
+            kind: FieldKind::Secret,
+            initial: FieldValue::Secret(None),
+            value: FieldValue::Secret(None),
+            error: None,
+        }
+    }
+
     #[must_use]
     pub fn key(&self) -> FieldKey {
         self.key
@@ -295,6 +330,11 @@ impl Field {
     }
 
     #[must_use]
+    pub fn is_secret(&self) -> bool {
+        matches!(self.kind, FieldKind::Secret)
+    }
+
+    #[must_use]
     pub fn is_toggle(&self) -> bool {
         matches!(self.kind, FieldKind::Toggle)
     }
@@ -305,10 +345,23 @@ impl Field {
     }
 
     /// The value as it is displayed, already formatted for its kind.
+    ///
+    /// A secret is never returned: it is shown as a run of mask characters.
     #[must_use]
     pub fn value(&self) -> String {
+        self.display_value(false)
+    }
+
+    /// Like [`value`](Self::value), choosing the mask character for the theme.
+    #[must_use]
+    pub fn display_value(&self, ascii: bool) -> String {
         match &self.value {
             FieldValue::Text(value) | FieldValue::ReadOnly(value) => value.clone(),
+            FieldValue::Secret(Some(secret)) => {
+                let mask = if ascii { '*' } else { '•' };
+                std::iter::repeat_n(mask, secret.expose().chars().count()).collect()
+            }
+            FieldValue::Secret(None) => String::new(),
             FieldValue::Toggle(value) => if *value { "on" } else { "off" }.to_owned(),
             FieldValue::Choice(index) => self
                 .kind
@@ -367,9 +420,28 @@ impl Field {
     }
 
     fn set_text(&mut self, value: String) {
-        if self.kind == FieldKind::Text {
-            self.value = FieldValue::Text(value);
+        match self.kind {
+            FieldKind::Text => {
+                self.value = FieldValue::Text(value);
+                self.error = None;
+            }
+            FieldKind::Secret => self.set_secret((!value.is_empty()).then(|| Secret::new(value))),
+            _ => {}
+        }
+    }
+
+    /// Set the secret held by a secret field; `None` clears it.
+    fn set_secret(&mut self, secret: Option<Secret>) {
+        if self.kind == FieldKind::Secret {
+            self.value = FieldValue::Secret(secret);
             self.error = None;
+        }
+    }
+
+    fn secret_value(&self) -> Option<&Secret> {
+        match &self.value {
+            FieldValue::Secret(secret) => secret.as_ref(),
+            _ => None,
         }
     }
 
@@ -391,11 +463,36 @@ impl FieldKind {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Navigate;
 
-/// A text field is open in an [`Input`] buffer at `index`.
+/// The buffer open for the field being edited.
+#[derive(Debug, Clone)]
+enum Buffer {
+    Text(Input),
+    Secret(SecretInput),
+}
+
+impl Buffer {
+    fn handle(&mut self, request: InputRequest) {
+        match self {
+            Self::Text(input) => {
+                let _ = input.handle(request);
+            }
+            Self::Secret(input) => input.handle(request),
+        }
+    }
+}
+
+/// Borrowed view of the open edit buffer, used by the renderer.
+#[derive(Debug, Clone, Copy)]
+pub enum EditBuffer<'a> {
+    Text(&'a Input),
+    Secret(&'a SecretInput),
+}
+
+/// A field is open in a buffer at `index`.
 #[derive(Debug, Clone)]
 pub struct EditField {
     index: usize,
-    input: Input,
+    buffer: Buffer,
 }
 
 /// A form with its current interaction state.
@@ -492,22 +589,52 @@ impl Form<Navigate> {
             ));
         }
 
-        if let Some(security) = &settings.security {
-            fields.push(Field::read_only(
-                FieldKey::SecurityKeyMgmt,
-                "Key management",
-                Section::Security,
-                security
-                    .key_mgmt
-                    .as_ref()
-                    .map_or_else(|| "none".to_owned(), key_mgmt_label),
-            ));
-            fields.push(Field::read_only(
-                FieldKey::SecurityStorage,
-                "Password storage",
-                Section::Security,
-                storage_label(security.psk_flags.storage).to_owned(),
-            ));
+        if settings.wireless.is_some() {
+            let security = settings.security.as_ref();
+            if is_read_only_security(security) {
+                fields.push(Field::read_only(
+                    FieldKey::SecurityKeyMgmt,
+                    "Key management",
+                    Section::Security,
+                    security
+                        .and_then(|security| security.key_mgmt.as_ref())
+                        .map_or_else(|| "none".to_owned(), key_mgmt_label),
+                ));
+                fields.push(Field::read_only(
+                    FieldKey::SecurityStorage,
+                    "Password storage",
+                    Section::Security,
+                    storage_label(
+                        security.map_or(PskStorage::System, |security| security.psk_flags.storage),
+                    )
+                    .to_owned(),
+                ));
+            } else {
+                let mode = security_mode_of(security);
+                let storage =
+                    security.map_or(PskStorage::System, |security| security.psk_flags.storage);
+                let (modes, selected) = security_mode_choices(mode);
+                fields.push(Field::choice(
+                    FieldKey::SecurityKeyMgmt,
+                    "Mode",
+                    Section::Security,
+                    modes,
+                    selected,
+                ));
+                fields.push(Field::secret(
+                    FieldKey::SecurityPassword,
+                    "Password",
+                    Section::Security,
+                ));
+                let (storages, selected) = storage_choices(storage);
+                fields.push(Field::choice(
+                    FieldKey::SecurityStorage,
+                    "Password storage",
+                    Section::Security,
+                    storages,
+                    selected,
+                ));
+            }
         }
 
         if let Some(ethernet) = &settings.ethernet {
@@ -576,24 +703,24 @@ impl Form<Navigate> {
         }
     }
 
-    /// Move to the next editable field, skipping read-only rows.
+    /// Move to the next editable field, skipping read-only and hidden rows.
     pub fn next_field(&mut self) {
         self.step(1);
     }
 
-    /// Move to the previous editable field, skipping read-only rows.
+    /// Move to the previous editable field, skipping read-only and hidden rows.
     pub fn prev_field(&mut self) {
         self.step(-1);
     }
 
     pub fn top(&mut self) {
-        if let Some(index) = self.fields.iter().position(|field| !field.is_read_only()) {
+        if let Some(index) = (0..self.fields.len()).find(|index| self.is_visible(*index)) {
             self.cursor = index;
         }
     }
 
     pub fn bottom(&mut self) {
-        if let Some(index) = self.fields.iter().rposition(|field| !field.is_read_only()) {
+        if let Some(index) = (0..self.fields.len()).rfind(|index| self.is_visible(*index)) {
             self.cursor = index;
         }
     }
@@ -606,34 +733,40 @@ impl Form<Navigate> {
         let mut index = self.cursor as i32;
         for _ in 0..len {
             index = (index + delta).rem_euclid(len);
-            if !self.fields[index as usize].is_read_only() {
+            if self.is_visible(index as usize) {
                 self.cursor = index as usize;
                 return;
             }
         }
     }
 
-    /// Enter edit mode when the cursor is on a text field.
+    /// Enter edit mode when the cursor is on a text or secret field.
     ///
-    /// Returns the form back unchanged when the cursor is not on a text field,
-    /// so a non-text field can never open a buffer.
+    /// Returns the form back unchanged when the cursor is not on an editable
+    /// text field, so a non-text field can never open a buffer.
     pub fn begin_edit(self) -> Result<Form<EditField>, Self> {
+        if !self.is_visible(self.cursor) {
+            return Err(self);
+        }
         let Some(field) = self.fields.get(self.cursor) else {
             return Err(self);
         };
-        if !field.is_text() {
-            return Err(self);
-        }
-        let Some(value) = field.text_value() else {
+        let buffer = if field.is_text() {
+            let Some(value) = field.text_value() else {
+                return Err(self);
+            };
+            Buffer::Text(Input::new(value.to_owned()))
+        } else if field.is_secret() {
+            Buffer::Secret(SecretInput::new())
+        } else {
             return Err(self);
         };
-        let input = Input::new(value.to_owned());
         Ok(Form {
             fields: self.fields,
             cursor: self.cursor,
             state: EditField {
                 index: self.cursor,
-                input,
+                buffer,
             },
         })
     }
@@ -685,6 +818,33 @@ impl Form<Navigate> {
                 field.value = FieldValue::Choice(index);
             }
         }
+    }
+
+    /// Build the security edit from the form, when the section is editable.
+    ///
+    /// Returns `None` for profiles whose `key-mgmt` is not modelled (the
+    /// section stays read-only) and when the profile has no security section.
+    #[must_use]
+    pub fn security_edit(&self) -> Option<SecurityEdit> {
+        let mode = self.security_mode()?;
+        let storage = self
+            .choice_value(FieldKey::SecurityStorage)
+            .map(storage_from_key)
+            .unwrap_or(PskStorage::System);
+        // An open or "ask every time" profile keeps no password, even if one
+        // was typed before the choice changed.
+        let new_psk = if mode == SecurityMode::Open || storage == PskStorage::AskEveryTime {
+            None
+        } else {
+            self.field(FieldKey::SecurityPassword)
+                .and_then(Field::secret_value)
+                .cloned()
+        };
+        Some(SecurityEdit {
+            mode,
+            storage,
+            new_psk,
+        })
     }
 
     /// Turn the display values back into a settings model.
@@ -749,6 +909,10 @@ impl Form<Navigate> {
                 );
             }
             after.wireless = Some(wireless);
+        }
+
+        if let Some(security) = self.security_edit() {
+            after.security = security.apply(before.security.as_ref());
         }
 
         if let Some(before_ethernet) = &before.ethernet {
@@ -860,12 +1024,15 @@ impl Form<Navigate> {
 
 impl Form<EditField> {
     #[must_use]
-    pub fn input(&self) -> &Input {
-        &self.state.input
+    pub fn buffer(&self) -> EditBuffer<'_> {
+        match &self.state.buffer {
+            Buffer::Text(input) => EditBuffer::Text(input),
+            Buffer::Secret(input) => EditBuffer::Secret(input),
+        }
     }
 
-    pub fn input_mut(&mut self) -> &mut Input {
-        &mut self.state.input
+    fn buffer_mut(&mut self) -> &mut Buffer {
+        &mut self.state.buffer
     }
 
     #[must_use]
@@ -875,13 +1042,23 @@ impl Form<EditField> {
 
     /// Commit the buffer to its field and return to navigation.
     #[must_use]
-    pub fn commit(mut self) -> Form<Navigate> {
-        let value = self.state.input.value().to_owned();
-        if let Some(field) = self.fields.get_mut(self.state.index) {
-            field.set_text(value);
+    pub fn commit(self) -> Form<Navigate> {
+        let EditField { index, buffer } = self.state;
+        let mut fields = self.fields;
+        if let Some(field) = fields.get_mut(index) {
+            match buffer {
+                Buffer::Text(input) => field.set_text(input.value().to_owned()),
+                // An empty buffer means "unchanged": keep any password already
+                // typed in this edit session.
+                Buffer::Secret(input) => {
+                    if let Some(secret) = input.into_secret() {
+                        field.set_secret(Some(secret));
+                    }
+                }
+            }
         }
         Form {
-            fields: self.fields,
+            fields,
             cursor: self.cursor,
             state: Navigate,
         }
@@ -912,6 +1089,33 @@ impl<S> Form<S> {
     #[must_use]
     pub fn current(&self) -> Option<&Field> {
         self.fields.get(self.cursor)
+    }
+
+    /// The security mode currently selected, if the section is editable.
+    fn security_mode(&self) -> Option<SecurityMode> {
+        self.fields
+            .iter()
+            .find(|field| field.key == FieldKey::SecurityKeyMgmt)
+            .and_then(Field::choice_value)
+            .map(security_mode_from_key)
+    }
+
+    /// Whether `index` is hidden because the security mode is Open.
+    fn is_hidden(&self, index: usize) -> bool {
+        self.fields.get(index).is_some_and(|field| {
+            matches!(
+                field.key,
+                FieldKey::SecurityPassword | FieldKey::SecurityStorage
+            ) && self.security_mode() == Some(SecurityMode::Open)
+        })
+    }
+
+    /// Whether `index` can be focused and shown: not read-only and not hidden.
+    #[must_use]
+    pub fn is_visible(&self, index: usize) -> bool {
+        self.fields
+            .get(index)
+            .is_some_and(|field| !field.is_read_only() && !self.is_hidden(index))
     }
 
     #[must_use]
@@ -982,19 +1186,37 @@ impl FormState {
         matches!(self, Self::Edit(_))
     }
 
-    /// The open input and its field index, when a text field is being edited.
+    /// The open buffer and its field index, when a field is being edited.
     #[must_use]
-    pub fn editing(&self) -> Option<(usize, &Input)> {
+    pub fn editing(&self) -> Option<(usize, EditBuffer<'_>)> {
         match self {
-            Self::Edit(form) => Some((form.field_index(), form.input())),
+            Self::Edit(form) => Some((form.field_index(), form.buffer())),
             Self::Navigate(_) => None,
         }
     }
 
-    pub fn input_mut(&mut self) -> Option<&mut Input> {
+    /// Whether the field at `index` is shown and focusable.
+    #[must_use]
+    pub fn is_visible(&self, index: usize) -> bool {
         match self {
-            Self::Edit(form) => Some(form.input_mut()),
-            Self::Navigate(_) => None,
+            Self::Navigate(form) => form.is_visible(index),
+            Self::Edit(form) => form.is_visible(index),
+        }
+    }
+
+    /// Whether the field at `index` is hidden (the security mode is Open).
+    #[must_use]
+    pub fn is_hidden(&self, index: usize) -> bool {
+        match self {
+            Self::Navigate(form) => form.is_hidden(index),
+            Self::Edit(form) => form.is_hidden(index),
+        }
+    }
+
+    /// Send an editing request to the open buffer (text or secret).
+    pub fn handle_input(&mut self, request: InputRequest) {
+        if let Self::Edit(form) = self {
+            form.buffer_mut().handle(request);
         }
     }
 
@@ -1049,6 +1271,13 @@ impl FormState {
         }
     }
 
+    /// Change a choice field's selection directly.
+    pub fn set_choice(&mut self, key: FieldKey, index: usize) {
+        if let Self::Navigate(form) = self {
+            form.set_choice(key, index);
+        }
+    }
+
     pub fn next_field(&mut self) {
         if let Self::Navigate(form) = self {
             form.next_field();
@@ -1095,6 +1324,15 @@ impl FormState {
         }
     }
 
+    /// The editable security section, if the profile has one.
+    #[must_use]
+    pub fn security_edit(&self) -> Option<SecurityEdit> {
+        match self {
+            Self::Navigate(form) => form.security_edit(),
+            Self::Edit(_) => None,
+        }
+    }
+
     pub fn changed(&self) -> bool {
         match self {
             Self::Navigate(form) => form.changed(),
@@ -1128,6 +1366,39 @@ pub struct PreparedSave {
     pub uuid: Uuid,
     pub map: RawSettings,
     pub name: String,
+    /// The wallet change to apply after the profile update succeeds.
+    pub wallet: WalletChange,
+}
+
+/// What a successful save must do with the wallet.
+///
+/// A new wallet password is stored; leaving the wallet (out of it, or to open)
+/// deletes it; anything else leaves the wallet alone.
+fn wallet_change(before: &ProfileSettings, edit: Option<&SecurityEdit>) -> WalletChange {
+    let Some(edit) = edit else {
+        return WalletChange::None;
+    };
+    let before_security = before.security.as_ref();
+    let before_mode = security_mode_of(before_security);
+    let before_storage =
+        before_security.map_or(PskStorage::System, |security| security.psk_flags.storage);
+
+    if edit.mode == SecurityMode::Open {
+        return if before_mode == SecurityMode::Open {
+            WalletChange::None
+        } else {
+            WalletChange::Delete
+        };
+    }
+    if before_storage == PskStorage::Wallet && edit.storage != PskStorage::Wallet {
+        return WalletChange::Delete;
+    }
+    if edit.storage == PskStorage::Wallet
+        && let Some(psk) = &edit.new_psk
+    {
+        return WalletChange::Store(psk.clone());
+    }
+    WalletChange::None
 }
 
 /// The saved-profile editor: the original map, the parsed "before" model and
@@ -1221,6 +1492,12 @@ impl ProfileEditor {
         self.form.set_text(key, value);
     }
 
+    /// Change a choice field's selection directly.
+    pub fn set_choice(&mut self, key: FieldKey, index: usize) {
+        self.disarm_close();
+        self.form.set_choice(key, index);
+    }
+
     pub fn next_field(&mut self) {
         self.disarm_close();
         self.form.next_field();
@@ -1254,8 +1531,9 @@ impl ProfileEditor {
         self.form.cancel_edit();
     }
 
-    pub fn input_mut(&mut self) -> Option<&mut Input> {
-        self.form.input_mut()
+    /// Send an editing request to the open text or secret buffer.
+    pub fn handle_input(&mut self, request: InputRequest) {
+        self.form.handle_input(request);
     }
 
     pub fn toggle(&mut self) {
@@ -1281,25 +1559,29 @@ impl ProfileEditor {
                 return Err(SaveError);
             }
         };
-        let valid: ValidProfile = match profile::validate(&settings) {
-            Ok(valid) => valid,
-            Err(errors) => {
-                let errors = errors
-                    .into_iter()
-                    .filter_map(|error| {
-                        FieldKey::from_settings_key(&error.field)
-                            .map(|key| FormError::new(key, error.message))
-                    })
-                    .collect::<Vec<_>>();
-                self.form.set_errors(&errors);
-                return Err(SaveError);
-            }
-        };
+        let security = self.form.security_edit();
+        let valid: ValidProfile =
+            match profile::validate(&self.before, &settings, security.as_ref()) {
+                Ok(valid) => valid,
+                Err(errors) => {
+                    let errors = errors
+                        .into_iter()
+                        .filter_map(|error| {
+                            FieldKey::from_settings_key(&error.field)
+                                .map(|key| FormError::new(key, error.message))
+                        })
+                        .collect::<Vec<_>>();
+                    self.form.set_errors(&errors);
+                    return Err(SaveError);
+                }
+            };
         let map = profile::edit_to_map(&self.original, &self.before, &valid);
+        let wallet = wallet_change(&self.before, security.as_ref());
         Ok(PreparedSave {
             uuid: self.uuid,
             map,
             name: valid.settings().connection.id.clone(),
+            wallet,
         })
     }
 
@@ -1590,6 +1872,70 @@ fn storage_label(storage: PskStorage) -> &'static str {
         PskStorage::System => "System",
         PskStorage::Wallet => "Wallet",
         PskStorage::AskEveryTime => "Ask every time",
+    }
+}
+
+/// Whether the profile's security section must stay read-only (`key-mgmt` is
+/// something the editor does not model, e.g. WEP or enterprise).
+fn is_read_only_security(security: Option<&profile::WirelessSecurity>) -> bool {
+    matches!(
+        security.and_then(|security| security.key_mgmt.as_ref()),
+        Some(profile::KeyMgmt::Other(_))
+    )
+}
+
+/// The mode a profile's security section represents.
+fn security_mode_of(security: Option<&profile::WirelessSecurity>) -> SecurityMode {
+    match security.and_then(|security| security.key_mgmt.as_ref()) {
+        Some(profile::KeyMgmt::WpaPsk) => SecurityMode::Wpa2,
+        Some(profile::KeyMgmt::Sae) => SecurityMode::Wpa3,
+        _ => SecurityMode::Open,
+    }
+}
+
+fn security_mode_choices(current: SecurityMode) -> (Vec<Choice>, usize) {
+    let choices = vec![
+        Choice::new("Open", SecurityMode::Open.as_key()),
+        Choice::new("WPA2", SecurityMode::Wpa2.as_key()),
+        Choice::new("WPA3", SecurityMode::Wpa3.as_key()),
+    ];
+    let selected = choices
+        .iter()
+        .position(|choice| choice.value == current.as_key())
+        .unwrap_or(0);
+    (choices, selected)
+}
+
+fn security_mode_from_key(value: &str) -> SecurityMode {
+    SecurityMode::from_key(value).unwrap_or(SecurityMode::Open)
+}
+
+fn storage_choices(current: PskStorage) -> (Vec<Choice>, usize) {
+    let choices = vec![
+        Choice::new("System", storage_key(PskStorage::System)),
+        Choice::new("Wallet", storage_key(PskStorage::Wallet)),
+        Choice::new("Ask every time", storage_key(PskStorage::AskEveryTime)),
+    ];
+    let selected = choices
+        .iter()
+        .position(|choice| choice.value == storage_key(current))
+        .unwrap_or(0);
+    (choices, selected)
+}
+
+fn storage_key(storage: PskStorage) -> &'static str {
+    match storage {
+        PskStorage::System => "system",
+        PskStorage::Wallet => "wallet",
+        PskStorage::AskEveryTime => "ask",
+    }
+}
+
+fn storage_from_key(value: &str) -> PskStorage {
+    match value {
+        "wallet" => PskStorage::Wallet,
+        "ask" => PskStorage::AskEveryTime,
+        _ => PskStorage::System,
     }
 }
 

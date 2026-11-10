@@ -27,12 +27,16 @@ use std::{
 use nmrs::raw::zvariant::{OwnedValue, Str, Value};
 use uuid::Uuid;
 
+use crate::action::Secret;
+
 /// The raw `GetSettings` map: section name → key → value.
 pub type RawSettings = HashMap<String, HashMap<String, OwnedValue>>;
 
 const CONNECTION: &str = "connection";
 const WIRELESS: &str = "802-11-wireless";
 const WIRELESS_SECURITY: &str = "802-11-wireless-security";
+/// The `802-11-wireless.security` key that points at the security setting.
+const WIRELESS_SECURITY_REF: &str = "security";
 const ETHERNET: &str = "802-3-ethernet";
 const IPV4: &str = "ipv4";
 const IPV6: &str = "ipv6";
@@ -270,6 +274,90 @@ impl PskFlags {
             PskStorage::AskEveryTime => 2,
         };
         storage | self.extra
+    }
+}
+
+/// The Wi-Fi security mode the profile editor offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityMode {
+    Open,
+    Wpa2,
+    Wpa3,
+}
+
+impl SecurityMode {
+    /// The `802-11-wireless-security.key-mgmt` value for this mode; `None`
+    /// means there is no security section at all (open).
+    #[must_use]
+    pub fn key_mgmt(self) -> Option<KeyMgmt> {
+        match self {
+            Self::Open => None,
+            Self::Wpa2 => Some(KeyMgmt::WpaPsk),
+            Self::Wpa3 => Some(KeyMgmt::Sae),
+        }
+    }
+
+    /// Short user-facing label used in error messages.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Wpa2 => "WPA2",
+            Self::Wpa3 => "WPA3",
+        }
+    }
+
+    /// The editor choice value for this mode.
+    #[must_use]
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Wpa2 => "wpa-psk",
+            Self::Wpa3 => "sae",
+        }
+    }
+
+    /// Parse an editor choice value; `None` for an unknown value.
+    #[must_use]
+    pub fn from_key(value: &str) -> Option<Self> {
+        match value {
+            "open" => Some(Self::Open),
+            "wpa-psk" => Some(Self::Wpa2),
+            "sae" => Some(Self::Wpa3),
+            _ => None,
+        }
+    }
+}
+
+/// An edit to a profile's Wi-Fi security: the mode, where the password is
+/// stored and an optional new password.
+///
+/// A password is deliberately *not* part of [`ProfileSettings`]: `GetSettings`
+/// never returns secrets, so a new password can only be an editor input.
+#[derive(Debug, Clone)]
+pub struct SecurityEdit {
+    pub mode: SecurityMode,
+    pub storage: PskStorage,
+    /// A password typed in the editor; `None` means "keep the stored one".
+    pub new_psk: Option<Secret>,
+}
+
+impl SecurityEdit {
+    /// The effective `802-11-wireless-security` section this edit produces.
+    ///
+    /// The extra `psk-flags` bits of the profile being edited are preserved.
+    #[must_use]
+    pub fn apply(&self, before: Option<&WirelessSecurity>) -> Option<WirelessSecurity> {
+        match self.mode {
+            SecurityMode::Open => None,
+            SecurityMode::Wpa2 | SecurityMode::Wpa3 => Some(WirelessSecurity {
+                key_mgmt: self.mode.key_mgmt(),
+                psk_flags: PskFlags {
+                    storage: self.storage,
+                    extra: before.map_or(0, |security| security.psk_flags.extra),
+                },
+            }),
+        }
     }
 }
 
@@ -806,39 +894,57 @@ impl FieldError {
     }
 }
 
-/// A [`ProfileSettings`] that passed [`validate`].
+/// A [`ProfileSettings`] and its optional security edit that passed [`validate`].
 ///
 /// Only a `ValidProfile` can be handed to [`edit_to_map`], so an invalid model
 /// cannot reach the write path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidProfile(ProfileSettings);
+#[derive(Debug, Clone)]
+pub struct ValidProfile {
+    settings: ProfileSettings,
+    security: Option<SecurityEdit>,
+}
 
 impl ValidProfile {
     /// The validated settings.
     #[must_use]
     pub fn settings(&self) -> &ProfileSettings {
-        &self.0
+        &self.settings
+    }
+
+    /// The validated security edit, when the editor changed one.
+    #[must_use]
+    pub fn security(&self) -> Option<&SecurityEdit> {
+        self.security.as_ref()
     }
 
     /// Consume the wrapper and return the settings.
     #[must_use]
     pub fn into_settings(self) -> ProfileSettings {
-        self.0
+        self.settings
     }
 }
 
 /// Check the rules the editors must enforce. Returns every failure at once.
-pub fn validate(settings: &ProfileSettings) -> Result<ValidProfile, Vec<FieldError>> {
+///
+/// `before` is the profile as it was parsed; `after` is the edited model. The
+/// optional `security` edit carries the new password, which `after` never
+/// holds. On success the effective security section is folded into the
+/// returned settings.
+pub fn validate(
+    before: &ProfileSettings,
+    after: &ProfileSettings,
+    security: Option<&SecurityEdit>,
+) -> Result<ValidProfile, Vec<FieldError>> {
     let mut errors = Vec::new();
 
-    if settings.connection.id.trim().is_empty() {
+    if after.connection.id.trim().is_empty() {
         errors.push(FieldError::new(
             "connection.id",
             "connection name cannot be empty",
         ));
     }
 
-    if let Some(wireless) = &settings.wireless {
+    if let Some(wireless) = &after.wireless {
         if wireless.ssid.is_empty() || wireless.ssid.len() > 32 {
             errors.push(FieldError::new(
                 "802-11-wireless.ssid",
@@ -853,7 +959,7 @@ pub fn validate(settings: &ProfileSettings) -> Result<ValidProfile, Vec<FieldErr
         );
     }
 
-    if let Some(ethernet) = &settings.ethernet {
+    if let Some(ethernet) = &after.ethernet {
         validate_mtu(&mut errors, "802-3-ethernet.mtu", ethernet.mtu);
         validate_mac(
             &mut errors,
@@ -862,14 +968,77 @@ pub fn validate(settings: &ProfileSettings) -> Result<ValidProfile, Vec<FieldErr
         );
     }
 
-    validate_ip(&mut errors, IPV4, &settings.ipv4);
-    validate_ip(&mut errors, IPV6, &settings.ipv6);
+    validate_ip(&mut errors, IPV4, &after.ipv4);
+    validate_ip(&mut errors, IPV6, &after.ipv6);
+
+    let mut settings = after.clone();
+    if let Some(security) = security {
+        validate_security(&mut errors, before.security.as_ref(), security);
+        settings.security = security.apply(before.security.as_ref());
+    }
 
     if errors.is_empty() {
-        Ok(ValidProfile(settings.clone()))
+        Ok(ValidProfile {
+            settings,
+            security: security.cloned(),
+        })
     } else {
         Err(errors)
     }
+}
+
+/// Check the password rules for one security edit.
+fn validate_security(
+    errors: &mut Vec<FieldError>,
+    before: Option<&WirelessSecurity>,
+    edit: &SecurityEdit,
+) {
+    if let Some(psk) = &edit.new_psk
+        && !is_valid_psk(psk.expose())
+    {
+        errors.push(FieldError::new(
+            "802-11-wireless-security.psk",
+            "password must be 8 to 63 characters, or 64 hexadecimal digits",
+        ));
+    }
+
+    let before_mode = security_mode(before);
+    let before_storage = before.map_or(PskStorage::System, |security| security.psk_flags.storage);
+    let mode_from_open = before_mode == SecurityMode::Open && edit.mode != SecurityMode::Open;
+    let storage_changed = edit.storage != before_storage;
+    // A password has to be written when the profile gains security, or when the
+    // storage changes to a kind that keeps one. "Ask every time" keeps nothing.
+    let writes_password = edit.mode != SecurityMode::Open
+        && edit.storage != PskStorage::AskEveryTime
+        && (mode_from_open || storage_changed);
+    if writes_password && edit.new_psk.is_none() {
+        let message = if mode_from_open {
+            format!("a password is required to enable {}", edit.mode.label())
+        } else if edit.storage == PskStorage::System {
+            "a password is required for system storage".to_owned()
+        } else {
+            "a password is required for wallet storage".to_owned()
+        };
+        errors.push(FieldError::new("802-11-wireless-security.psk", message));
+    }
+}
+
+/// The mode a profile's security section represents.
+fn security_mode(security: Option<&WirelessSecurity>) -> SecurityMode {
+    match security.and_then(|security| security.key_mgmt.as_ref()) {
+        Some(KeyMgmt::WpaPsk) => SecurityMode::Wpa2,
+        Some(KeyMgmt::Sae) => SecurityMode::Wpa3,
+        _ => SecurityMode::Open,
+    }
+}
+
+/// A PSK is 8–63 characters, or exactly 64 hexadecimal digits.
+fn is_valid_psk(psk: &str) -> bool {
+    let length = psk.chars().count();
+    if (8..=63).contains(&length) {
+        return true;
+    }
+    length == 64 && psk.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn validate_mtu(errors: &mut Vec<FieldError>, field: &str, mtu: Option<u32>) {
@@ -939,14 +1108,27 @@ pub fn edit_to_map(
     before: &ProfileSettings,
     after: &ValidProfile,
 ) -> RawSettings {
-    let after = after.settings();
+    let settings = after.settings();
     let mut map = original.clone();
-    diff_connection(&mut map, &before.connection, &after.connection);
-    diff_wireless(&mut map, before.wireless.as_ref(), after.wireless.as_ref());
-    diff_security(&mut map, before.security.as_ref(), after.security.as_ref());
-    diff_ethernet(&mut map, before.ethernet.as_ref(), after.ethernet.as_ref());
-    diff_ip(&mut map, IPV4, &before.ipv4, &after.ipv4);
-    diff_ip(&mut map, IPV6, &before.ipv6, &after.ipv6);
+    diff_connection(&mut map, &before.connection, &settings.connection);
+    diff_wireless(
+        &mut map,
+        before.wireless.as_ref(),
+        settings.wireless.as_ref(),
+    );
+    diff_security(
+        &mut map,
+        before.security.as_ref(),
+        settings.security.as_ref(),
+        after.security(),
+    );
+    diff_ethernet(
+        &mut map,
+        before.ethernet.as_ref(),
+        settings.ethernet.as_ref(),
+    );
+    diff_ip(&mut map, IPV4, &before.ipv4, &settings.ipv4);
+    diff_ip(&mut map, IPV6, &before.ipv6, &settings.ipv6);
     map
 }
 
@@ -1034,6 +1216,69 @@ fn diff_wireless(
 }
 
 fn diff_security(
+    map: &mut RawSettings,
+    before: Option<&WirelessSecurity>,
+    after: Option<&WirelessSecurity>,
+    edit: Option<&SecurityEdit>,
+) {
+    let Some(edit) = edit else {
+        // No editor change: keep the part-1 behaviour so programmatic callers
+        // that only edit the parsed model still work.
+        diff_security_model(map, before, after);
+        return;
+    };
+
+    if edit.mode == SecurityMode::Open {
+        // Open: the whole section and the reference key are removed.
+        map.remove(WIRELESS_SECURITY);
+        remove_key(map, WIRELESS, WIRELESS_SECURITY_REF);
+        return;
+    }
+
+    let before_flags = before.map_or(PskFlags::default(), |security| security.psk_flags);
+    let after_flags = PskFlags {
+        storage: edit.storage,
+        extra: before_flags.extra,
+    };
+
+    // A new section always gets its `key-mgmt`; an existing one only when the
+    // mode actually changed (WPA2 <-> WPA3 leaves everything else alone).
+    if before.is_none() || security_mode(before) != edit.mode {
+        write_string(
+            map,
+            WIRELESS_SECURITY,
+            "key-mgmt",
+            edit.mode.key_mgmt().as_ref().map(KeyMgmt::as_str),
+        );
+    }
+    if before.is_none() || before_flags != after_flags {
+        write_scalar(
+            map,
+            WIRELESS_SECURITY,
+            "psk-flags",
+            Some(OwnedValue::from(after_flags.to_bits())),
+        );
+    }
+    // A system-owned password lives in the profile; a wallet one is stored by
+    // the worker and "ask every time" keeps none.
+    if edit.storage == PskStorage::System
+        && let Some(psk) = &edit.new_psk
+    {
+        write_string(map, WIRELESS_SECURITY, "psk", Some(psk.expose()));
+    }
+    // Adding security also points `802-11-wireless` at the new section.
+    if before.is_none() {
+        write_string(
+            map,
+            WIRELESS,
+            WIRELESS_SECURITY_REF,
+            Some(WIRELESS_SECURITY),
+        );
+    }
+}
+
+/// Diff the security section when there is no editor input (part-1 behaviour).
+fn diff_security_model(
     map: &mut RawSettings,
     before: Option<&WirelessSecurity>,
     after: Option<&WirelessSecurity>,

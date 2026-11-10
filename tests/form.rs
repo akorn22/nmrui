@@ -7,8 +7,9 @@ mod settings;
 
 use std::time::Instant;
 
+use nmrs::raw::zvariant::{OwnedValue, Str};
 use nmru::{
-    action::{Action, BackendEvent, Command},
+    action::{Action, BackendEvent, Command, WalletChange},
     app::App,
     nm::{
         RawSettings,
@@ -28,6 +29,11 @@ fn now() -> Instant {
 
 fn open_editor(app: &mut App, uuid: Uuid, fixture: &str) -> RawSettings {
     let raw = settings::load(fixture);
+    open_editor_raw(app, uuid, raw.clone());
+    raw
+}
+
+fn open_editor_raw(app: &mut App, uuid: Uuid, raw: RawSettings) {
     let dispatch = app.dispatch(Action::EditConnection, now());
     assert_eq!(dispatch.commands.len(), 1);
     assert!(matches!(dispatch.commands[0], Command::LoadProfile { .. }));
@@ -36,12 +42,33 @@ fn open_editor(app: &mut App, uuid: Uuid, fixture: &str) -> RawSettings {
     app.handle_backend_event(
         BackendEvent::ProfileLoaded {
             uuid,
-            result: Ok(raw.clone()),
+            result: Ok(raw),
         },
         now(),
     );
     assert!(matches!(app.mode(), Mode::ProfileEditor(_)));
+}
+
+/// The Wi-Fi fixture switched to WPA2 with a system-owned password.
+fn wpa2_system_raw() -> RawSettings {
+    let mut raw = settings::load("wifi-hidden-sae.json");
+    let security = raw
+        .get_mut("802-11-wireless-security")
+        .expect("security section");
+    security.insert(
+        "key-mgmt".to_owned(),
+        OwnedValue::from(Str::from("wpa-psk")),
+    );
+    security.remove("psk-flags");
     raw
+}
+
+fn map_text(map: &RawSettings, section: &str, key: &str) -> String {
+    String::try_from(map[section][key].try_clone().expect("clone")).expect("string")
+}
+
+fn map_u32(map: &RawSettings, section: &str, key: &str) -> u32 {
+    u32::try_from(map[section][key].try_clone().expect("clone")).expect("u32")
 }
 
 fn editor(app: &mut App) -> &mut ProfileEditor {
@@ -129,7 +156,7 @@ fn wifi_fixture_loads_into_the_editor_with_its_values() {
     assert_eq!(form.field(FieldKey::WifiMac).unwrap().value(), "random");
     assert_eq!(
         form.field(FieldKey::SecurityKeyMgmt).unwrap().value(),
-        "sae"
+        "WPA3"
     );
     assert_eq!(
         form.field(FieldKey::SecurityStorage).unwrap().value(),
@@ -165,6 +192,131 @@ fn navigation_skips_read_only_fields() {
             "next_field landed on a read-only field"
         );
     }
+}
+
+fn field_index(editor: &ProfileEditor, key: FieldKey) -> usize {
+    editor
+        .form()
+        .fields()
+        .iter()
+        .position(|field| field.key() == key)
+        .expect("field exists")
+}
+
+fn password_value<S>(form: &Form<S>) -> String {
+    form.fields()
+        .iter()
+        .find(|field| field.key() == FieldKey::SecurityPassword)
+        .map(|field| field.value())
+        .expect("password field")
+}
+
+#[test]
+fn the_security_password_starts_empty_and_is_masked() {
+    let raw = settings::load("wifi-hidden-sae.json");
+    let model = profile::parse(&raw).settings;
+    let mut form = Form::from_profile(&model, &raw);
+
+    assert_eq!(
+        password_value(&form),
+        "",
+        "the password is never pre-filled"
+    );
+    form.set_text(FieldKey::SecurityPassword, "hunter2!!");
+    assert_eq!(password_value(&form), "•••••••••");
+    assert!(!password_value(&form).contains("hunter"));
+}
+
+#[test]
+fn typing_a_wallet_password_saves_it_through_the_worker() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    let raw = open_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+
+    editor(&mut app).set_cursor(FieldKey::SecurityPassword);
+    app.dispatch(Action::EditField, now());
+    for character in "hunter2!!".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    app.dispatch(Action::Enter, now());
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    let Command::UpdateProfile { uuid, map, wallet } = &dispatch.commands[0] else {
+        panic!("expected UpdateProfile");
+    };
+    assert_eq!(*uuid, common::OFFICE);
+    // A wallet password never reaches the profile map: the worker stores it.
+    assert_eq!(map, &raw);
+    assert!(matches!(wallet, WalletChange::Store(psk) if psk.expose() == "hunter2!!"));
+}
+
+#[test]
+fn switching_to_system_writes_the_password_and_deletes_the_wallet_entry() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    open_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+
+    let editor = editor(&mut app);
+    editor.set_choice(FieldKey::SecurityStorage, 0); // System
+    editor.set_text(FieldKey::SecurityPassword, "hunter2!!");
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+
+    let Command::UpdateProfile { uuid, map, wallet } = &dispatch.commands[0] else {
+        panic!("expected UpdateProfile");
+    };
+    assert_eq!(*uuid, common::OFFICE);
+    assert_eq!(map_u32(map, "802-11-wireless-security", "psk-flags"), 0);
+    assert_eq!(
+        map_text(map, "802-11-wireless-security", "psk"),
+        "hunter2!!"
+    );
+    assert_eq!(map_text(map, "802-11-wireless-security", "key-mgmt"), "sae");
+    assert!(matches!(wallet, WalletChange::Delete));
+}
+
+#[test]
+fn switching_to_open_hides_the_password_and_storage_fields() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    open_editor(&mut app, common::OFFICE, "wifi-hidden-sae.json");
+
+    let editor = editor(&mut app);
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 0); // Open
+    let form = editor.form();
+
+    let password = field_index(editor, FieldKey::SecurityPassword);
+    let storage = field_index(editor, FieldKey::SecurityStorage);
+    let mode = field_index(editor, FieldKey::SecurityKeyMgmt);
+    assert!(form.is_hidden(password));
+    assert!(form.is_hidden(storage));
+    assert!(!form.is_visible(password));
+    assert!(!form.is_visible(storage));
+    assert!(form.is_visible(mode));
+}
+
+#[test]
+fn switching_to_wallet_without_a_password_is_a_field_error() {
+    let mut app = common::app();
+    select_saved(&mut app, "office");
+    open_editor_raw(&mut app, common::OFFICE, wpa2_system_raw());
+
+    let editor = editor(&mut app);
+    editor.set_choice(FieldKey::SecurityStorage, 1); // Wallet
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::ProfileEditor(_)));
+    let Mode::ProfileEditor(editor) = app.mode() else {
+        panic!("expected profile editor");
+    };
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::SecurityPassword)
+            .and_then(|field| field.error()),
+        Some("a password is required for wallet storage")
+    );
 }
 
 #[test]
@@ -205,7 +357,7 @@ fn editing_dns_emits_only_the_changed_keys() {
     let dispatch = app.dispatch(Action::SaveProfile, now());
 
     assert!(matches!(app.mode(), Mode::Browse(_)));
-    let Command::UpdateProfile { uuid, map } = &dispatch.commands[0] else {
+    let Command::UpdateProfile { uuid, map, .. } = &dispatch.commands[0] else {
         panic!("expected UpdateProfile");
     };
     assert_eq!(*uuid, WIRED);
