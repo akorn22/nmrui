@@ -1,6 +1,6 @@
 ---
 source: tests/render.rs
-expression: "render(&mut app, WIDTH, HEIGHT, false)"
+expression: "render(&app, WIDTH, HEIGHT, false)"
 ---
   󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
 ╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────────────────────────╮
@@ -10,19 +10,19 @@ expression: "render(&mut app, WIDTH, HEIGHT, false)"
 │ 󰤨 Wi-Fi           on││ 󰤨 neighbours                                WPA2 2.4G ▂▄▆_  61% 2437 MHz  │
 │ 󰢾 WWAN        absent││ 󰤨 Campus-Guest-WiFi-Visitors-5GHz!          WPA2   5G ▂▄▆_  55% 5180 MHz  │
 │                     ││ 󰤨 Cafe_Free                                 open 2.4G ▂▄__  34% 2437 MHz  │
-│                   ╭ home-5G ─────────────────────────────────────────────────╮                   │
-│                   │ SSID          home-5G                                    │                   │
-│                   │ Interface     wlan0                                      │                   │
-│                   │ Security      WPA2                                       │                   │
-│                   │ Band          5G                                         │                   │
-│                   │ Frequency     5180 MHz                                   │                   │
-│                   │ Signal        92%                                        │                   │
-│                   │ BSSID         aa:bb:cc:dd:ee:01                          │                   │
-│                   │ State         connected                                  │                   │
-│                   │                                                          │                   │
-│                   │                                                          │                   │
-│                   ╰──────────────────────────────────────────────────────────╯                   │
-│                                                                                                  │
+│                     ││                                                                           │
+│                     ││        ╭ home-5G ─────────────────────────╮                               │
+│                     ││        │ SSID       home-5G               │                               │
+│                     ││        │ Interface  wlan0                 │                               │
+│                     ││        │ Security   WPA2                  │                               │
+│                     ││        │ Band       5G                    │                               │
+│                     ││        │ Frequency  5180 MHz              │                               │
+│                     ││        │ Signal     92%                   │                               │
+│                     ││        │ BSSID      aa:bb:cc:dd:ee:01     │                               │
+│                     ││        │ State      connected             │                               │
+│                     ││        ╰──────────────────────────────────╯                               │
+│                     ││                                                                           │
+│                     ││                                                                           │
 │                     ││                                                                           │
 │                     ││                                                                           │
 │                     ││                                                                           │

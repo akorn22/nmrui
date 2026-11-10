@@ -41,4 +41,4 @@ expression: "render(&app, 100, 40, false)"
 │                     ││ State     connected                                                       │
 ╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
  NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
- ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R edit   H add hidden   w wi-fi   r
+ ? help   ⏎ connect   d disconnect   x forget   R edit   H add hidden   / filter   e details
