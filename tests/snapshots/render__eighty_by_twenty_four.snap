@@ -2,27 +2,27 @@
 source: tests/render.rs
 expression: "render(&app, 80, 24, false)"
 ---
-╭──────────────────────────────────────────────────────────────────────────────╮
-│  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-╭ Devices ───────────╮╭ 󰤨 Wi-Fi · not scanned ─────────────────────────────────╮
-│ 󰤨 wla…    connected││ 󰤨 home-5G                         WPA2   5G ▂▄▆█  92% 󰄬│
-│ 󰈀 eth0 disconnected││ 󰤨 office                          WPA3 2.4G ▂▄▆_  70% 󰉉│
-│                    ││ 󰤨 Corp                          802.1X   5G ▂▄▆█  80%  │
-│                    ││ 󰤨 neighbours                      WPA2 2.4G ▂▄▆_  61%  │
-│                    ││ 󰤨 Campus-Guest-WiFi-Visitors-5…   WPA2   5G ▂▄▆_  55%  │
-│                    ││ 󰤨 Cafe_Free                       open 2.4G ▂▄__  34%  │
-│                    ││                                                        │
-│                    ││                                                        │
-│                    ││                                                        │
-│                    ││                                                        │
-│ ── Radios ──       ││                                                        │
-│   󰤨 Wi-Fi  on      ││                                                        │
-│    WWAN  absent   ││                                                        │
-│                    ││                                                        │
-│                    ││                                                        │
-╰────────────────────╯╰────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet           │
-╰──────────────────────────────────────────────────────────────────────────────╯
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ Devices ────────────╮╭ 󰤨 Wi-Fi · not scanned ────────────────────────────────╮
+│ 󰤨 wlan0    connected││ 󰤨 home-5G                        WPA2   5G ▂▄▆█  92% 󰄬│
+│ 󰈀 eth0  disconnected││ 󰤨 office                         WPA3 2.4G ▂▄▆_  70% 󰉉│
+│── Radios ───────────││ 󰤨 Corp                         802.1X   5G ▂▄▆█  80%  │
+│ 󰤨 Wi-Fi           on││ 󰤨 neighbours                     WPA2 2.4G ▂▄▆_  61%  │
+│ 󰢾 WWAN        absent││ 󰤨 Campus-Guest-WiFi-Visitors-…   WPA2   5G ▂▄▆_  55%  │
+│                     ││ 󰤨 Cafe_Free                      open 2.4G ▂▄__  34%  │
+│                     ││                                                       │
+│                     ││                                                       │
+│                     ││                                                       │
+│                     │╰───────────────────────────────────────────────────────╯
+│                     │╭ home-5G ──────────────────────────────────────────────╮
+│                     ││ SSID      home-5G                                     │
+│                     ││ Interface wlan0                                       │
+│                     ││ Security  WPA2                                        │
+│                     ││ Band      5G                                          │
+│                     ││ Frequency 5180 MHz                                    │
+│                     ││ Signal    92%                                         │
+│                     ││ BSSID     aa:bb:cc:dd:ee:01                           │
+│                     ││ State     connected                                   │
+╰─────────────────────╯╰───────────────────────────────────────────────────────╯
+ NORMAL │ 󰤨 wlan0 · home-5G │ 192.168.1.42/24 │ ▂▄▆█ 92% │ Internet
  ? help   ⏎ connect   d disconnect   x forget   a autoconnect   R edit   H add h

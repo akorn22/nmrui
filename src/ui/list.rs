@@ -463,9 +463,10 @@ impl Row for SavedRow<'_> {
     }
 }
 
-const DEVICE_COLUMNS: &[Column] = &[
+/// Sidebar columns, shared by the device rows and the radios section.
+pub const DEVICE_COLUMNS: &[Column] = &[
     Column::keep(2, Align::Left),  // leading icon
-    Column::flex(4, Align::Left),  // interface
+    Column::flex(4, Align::Left),  // interface / radio label
     Column::keep(0, Align::Right), // state
 ];
 
@@ -498,13 +499,6 @@ impl Row for DeviceRow<'_> {
             Cell::new(device.state.label(), Style::default().fg(state_color)),
         ]
     }
-}
-
-/// Resolve the sidebar device column widths for `devices`.
-#[must_use]
-pub fn device_columns(devices: &[&Device], ui: &Ui, available: usize) -> Vec<usize> {
-    let rows: Vec<DeviceRow<'_>> = devices.iter().copied().map(DeviceRow).collect();
-    columns::layout(DEVICE_COLUMNS, &natural_widths(&rows, ui), available)
 }
 
 /// Device row used by the sidebar.

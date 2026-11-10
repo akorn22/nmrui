@@ -1,10 +1,10 @@
 ---
 source: tests/render.rs
-expression: "render(&app, 50, 12, false)"
+expression: "render(&mut app, 50, 12, false)"
 ---
 
 
 
                 terminal too small
-                need at least 60×18
+                need at least 60×14
       resize the terminal or press q to quit

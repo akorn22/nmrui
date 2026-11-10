@@ -83,6 +83,10 @@ impl Toasts {
     }
 }
 
+/// Keep the first row of `area` clear: inside the main area that row belongs
+/// to the list, and a toast there would cover it.
+const TOP_INSET: u16 = 1;
+
 /// Draw toasts anchored to the top-right of `area`.
 pub fn draw(frame: &mut Frame, toasts: &Toasts, theme: &Theme, area: Rect) {
     if toasts.is_empty() || area.width < 12 || area.height < 3 {
@@ -92,11 +96,17 @@ pub fn draw(frame: &mut Frame, toasts: &Toasts, theme: &Theme, area: Rect) {
     let width = area.width.saturating_sub(2).min(44);
     let height = 3u16;
     let gap = 1u16;
-    let max_visible = ((area.height + gap) / (height + gap)) as usize;
-    let visible = toasts.iter().rev().take(max_visible).collect::<Vec<_>>();
+    let top = area.y + TOP_INSET;
+    let available = area.height.saturating_sub(TOP_INSET);
+    let max_visible = available.saturating_add(gap) / (height + gap);
+    let visible = toasts
+        .iter()
+        .rev()
+        .take(max_visible as usize)
+        .collect::<Vec<_>>();
 
     for (index, toast) in visible.iter().enumerate() {
-        let y = area.y + index as u16 * (height + gap);
+        let y = top + index as u16 * (height + gap);
         if y + height > area.y + area.height {
             break;
         }

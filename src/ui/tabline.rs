@@ -1,11 +1,11 @@
-//! Bufferline-style tab bar.
+//! Bufferline-style single-row tab bar.
 
 use ratatui::{
     Frame,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::Paragraph,
 };
 
 use crate::app::App;
@@ -14,13 +14,9 @@ use crate::ui::Ui;
 
 pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
     let theme = &ui.theme;
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border_inactive()))
-        .style(Style::default().bg(theme.bg()));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    if area.height == 0 {
+        return;
+    }
 
     let mut spans = vec![Span::raw(" ")];
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
@@ -45,8 +41,8 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
     }
 
     frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.bg())),
-        inner,
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.surface())),
+        area,
     );
 }
 

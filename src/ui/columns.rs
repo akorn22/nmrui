@@ -185,6 +185,15 @@ fn total(widths: &[usize]) -> usize {
     widths.iter().sum::<usize>() + visible.saturating_sub(1)
 }
 
+/// Cells used by `widths`, including the one-cell gaps between visible columns.
+///
+/// This is the natural width a list needs for these columns, which callers use
+/// to size panes (like the sidebar) around their content.
+#[must_use]
+pub fn total_width(widths: &[usize]) -> usize {
+    total(widths)
+}
+
 /// Hand leftover space to the flex column, if there is one.
 fn grow(specs: &[Column], widths: &mut [usize], available: usize) {
     let left = available.saturating_sub(total(widths));

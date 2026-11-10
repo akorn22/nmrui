@@ -80,6 +80,14 @@ async fn main() -> color_eyre::Result<()> {
 
     let mouse = config.ui.mouse;
     let mut terminal = ratatui::init();
+    let size = terminal.size()?;
+    app.dispatch(
+        Action::Resize {
+            width: size.width,
+            height: size.height,
+        },
+        Instant::now(),
+    );
     let mut mouse_active = false;
     if mouse {
         match execute!(io::stdout(), EnableMouseCapture) {
@@ -131,6 +139,9 @@ async fn main() -> color_eyre::Result<()> {
                             {
                                 break ControlFlow::Quit;
                             }
+                        }
+                        Event::Resize(width, height) => {
+                            app.dispatch(Action::Resize { width, height }, Instant::now());
                         }
                         _ => {}
                     },

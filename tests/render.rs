@@ -146,6 +146,7 @@ fn rename_modal() {
 fn details_modal() {
     let mut app = app();
     select_wifi(&mut app, "home-5G");
+    // No viewport: the inline panel is hidden, so Details opens the modal.
     dispatch(&mut app, Action::Details);
     assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
 }
@@ -178,6 +179,20 @@ fn ascii_fallback() {
 #[test]
 fn wide_layout() {
     let app = app();
+    assert_snapshot!(render(&app, 160, 45, false));
+}
+
+#[test]
+fn stacked_details() {
+    let mut app = app();
+    select_wifi(&mut app, "home-5G");
+    assert_snapshot!(render(&app, 100, 40, false));
+}
+
+#[test]
+fn side_details() {
+    let mut app = app();
+    select_wifi(&mut app, "home-5G");
     assert_snapshot!(render(&app, 160, 45, false));
 }
 

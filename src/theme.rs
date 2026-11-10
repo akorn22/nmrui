@@ -7,6 +7,7 @@ use ratatui::style::Color;
 pub struct Icons {
     pub wifi: &'static str,
     pub ethernet: &'static str,
+    pub wwan: &'static str,
     pub vpn: &'static str,
     pub saved: &'static str,
     pub connected: &'static str,
@@ -23,6 +24,7 @@ pub struct Icons {
 pub const NERD_ICONS: Icons = Icons {
     wifi: "󰤨",
     ethernet: "󰈀",
+    wwan: "\u{f08be}",
     vpn: "󰦝",
     saved: "󰉉",
     connected: "󰄬",
@@ -39,6 +41,7 @@ pub const NERD_ICONS: Icons = Icons {
 pub const ASCII_ICONS: Icons = Icons {
     wifi: "*",
     ethernet: "=",
+    wwan: "*",
     vpn: "v",
     saved: "+",
     connected: "*",
@@ -185,5 +188,26 @@ impl Theme {
     pub fn spinner(&self, elapsed_ms: u128) -> &'static str {
         let frames = self.icons.spinner;
         frames[(elapsed_ms / 80) as usize % frames.len()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use unicode_width::UnicodeWidthStr;
+
+    use super::{ASCII_ICONS, NERD_ICONS};
+
+    /// The sidebar sizes its icon column as one leading space plus one cell, so
+    /// every icon glyph has to stay single-width.
+    #[test]
+    fn sidebar_icons_are_single_cell() {
+        for icons in [NERD_ICONS, ASCII_ICONS] {
+            for glyph in [icons.wifi, icons.ethernet, icons.wwan, icons.vpn, icons.dot] {
+                assert!(
+                    UnicodeWidthStr::width(glyph) <= 1,
+                    "{glyph:?} is too wide for the icon column"
+                );
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! Rendering entry point.
 
 pub mod columns;
+pub mod details;
 pub mod devices;
 pub mod keyhints;
 pub mod layout;
@@ -31,16 +32,28 @@ impl Ui {
         let area = frame.area();
         list::paint_background(frame, area, &self.theme);
 
-        let Some(rects) = layout::compute(area) else {
+        let Some(frame_layout) = layout::frame(app, area) else {
             modals::draw_too_small(frame, area, &self.theme);
             return;
         };
+        let rects = frame_layout.rects;
 
         tabline::draw(frame, app, self, rects.tabline);
         devices::draw(frame, app, self, rects.sidebar);
-        list::draw(frame, app, self, rects.main);
         statusline::draw(frame, app, self, rects.statusline);
         keyhints::draw(frame, app, self, rects.keyhints);
+
+        let (list_area, panel_area) = match frame_layout.details {
+            layout::DetailsPlacement::Hidden => (rects.main, None),
+            layout::DetailsPlacement::Side { list, panel }
+            | layout::DetailsPlacement::Stacked { list, panel } => (list, Some(panel)),
+        };
+        list::draw(frame, app, self, list_area);
+        if let (Some(panel_area), Some((title, rows))) = (panel_area, frame_layout.inline.as_ref())
+        {
+            details::draw(frame, self, panel_area, title, rows);
+        }
+
         toasts::draw(frame, app.toasts(), &self.theme, rects.main);
         modals::draw(frame, app, self, area);
     }

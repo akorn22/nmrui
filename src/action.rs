@@ -27,6 +27,7 @@ pub enum Action {
     Rescan,
     Filter,
     Details,
+    Resize { width: u16, height: u16 },
     Help,
     Quit,
     Escape,

@@ -18,7 +18,9 @@ use crate::state::mode::{
 };
 use crate::state::nav::{Nav, Pane, Tab};
 use crate::state::scan::{SCAN_COOLDOWN, ScanState};
+use crate::ui::layout::{self, DetailsPlacement};
 use crate::ui::toasts::{ToastLevel, Toasts};
+use ratatui::layout::Rect;
 use tui_input::InputRequest;
 use uuid::Uuid;
 
@@ -36,6 +38,8 @@ pub struct App {
     scan: ScanState,
     toasts: Toasts,
     confirm_forget: bool,
+    /// Last known terminal size, in cells. `(0, 0)` until the first resize.
+    viewport: (u16, u16),
     scan_interval: Duration,
     last_scan: Option<Instant>,
     last_refresh: Instant,
@@ -54,6 +58,7 @@ impl App {
             scan: ScanState::Never,
             toasts: Toasts::default(),
             confirm_forget: config.behavior.confirm_forget,
+            viewport: (0, 0),
             scan_interval: config.scan_interval(),
             last_scan: None,
             last_refresh: now,
@@ -83,6 +88,30 @@ impl App {
     #[must_use]
     pub fn mode(&self) -> &Mode {
         &self.mode
+    }
+
+    /// Details to show inline, or `None` when the inline panel does not apply
+    /// (nothing selected, or a modal is open).
+    #[must_use]
+    pub fn inline_details(&self) -> Option<(String, Vec<(String, String)>)> {
+        if matches!(self.mode, Mode::Browse(_) | Mode::Filter(_)) {
+            self.details_for_selection()
+        } else {
+            None
+        }
+    }
+
+    /// Whether the inline details panel is visible at the stored viewport.
+    ///
+    /// This runs the same pure frame layout the renderer uses, so `Details`
+    /// agrees with what is on screen.
+    #[must_use]
+    pub fn details_panel_visible(&self) -> bool {
+        let (width, height) = self.viewport;
+        matches!(
+            layout::frame(self, Rect::new(0, 0, width, height)).map(|frame| frame.details),
+            Some(DetailsPlacement::Side { .. } | DetailsPlacement::Stacked { .. })
+        )
     }
 
     #[must_use]
@@ -485,6 +514,14 @@ impl App {
 
     /// Dispatch a semantic action, replacing the mode in place.
     pub fn dispatch(&mut self, action: Action, now: Instant) -> Dispatch {
+        if let Action::Resize { width, height } = &action {
+            self.viewport = (*width, *height);
+            return Dispatch {
+                commands: Vec::new(),
+                control: ControlFlow::Continue,
+            };
+        }
+
         if action == Action::Quit {
             return Dispatch {
                 commands: Vec::new(),
@@ -637,10 +674,13 @@ impl App {
             }
             Action::Filter => return browse.open_filter(),
             Action::Details => {
-                if let Some((title, rows)) = self.details_for_selection() {
+                if self.details_panel_visible() {
+                    self.toast("Details are already shown", ToastLevel::Info, now);
+                } else if let Some((title, rows)) = self.details_for_selection() {
                     return Mode::Details(Details::new(title, rows, browse));
+                } else {
+                    self.toast("Nothing selected", ToastLevel::Warning, now);
                 }
-                self.toast("Nothing selected", ToastLevel::Warning, now);
             }
             Action::AddConnection => {
                 return Mode::Editor(ConnectionEditor::add_hidden_wifi(browse));
@@ -1328,7 +1368,9 @@ impl App {
         }
     }
 
-    fn details_for_selection(&self) -> Option<(String, Vec<(String, String)>)> {
+    /// Title and label/value rows describing the current selection.
+    #[must_use]
+    pub fn details_for_selection(&self) -> Option<(String, Vec<(String, String)>)> {
         if self.nav.pane() == Pane::Devices {
             let device = self.selected_device()?;
             return Some((device.interface.clone(), device_details(device)));

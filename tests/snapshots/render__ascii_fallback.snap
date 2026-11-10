@@ -2,31 +2,31 @@
 source: tests/render.rs
 expression: "render(&app, WIDTH, HEIGHT, true)"
 ---
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│  * Wi-Fi 6 | = Ethernet 1 | v VPN 1 | + Saved 4                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Devices ──────────────╮╭ * Wi-Fi · not scanned ──────────────────────────────────────────────────╮
-│ * wlan0      connected││ * home-5G                                 WPA2   5G ****  92% 5180 MHz *│
-│ = eth0    disconnected││ * office                                  WPA3 2.4G ***-  70% 2437 MHz +│
-│                       ││ * Corp                                  802.1X   5G ****  80% 5180 MHz  │
-│                       ││ * neighbours                              WPA2 2.4G ***-  61% 2437 MHz  │
-│                       ││ * Campus-Guest-WiFi-Visitors-5GHz!        WPA2   5G ***-  55% 5180 MHz  │
-│                       ││ * Cafe_Free                               open 2.4G **--  34% 2437 MHz  │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-│ ── Radios ──          ││                                                                         │
-│   * Wi-Fi  on         ││                                                                         │
-│   * WWAN  absent      ││                                                                         │
-│                       ││                                                                         │
-│                       ││                                                                         │
-╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ NORMAL | * wlan0 · home-5G | 192.168.1.42/24 | **** 92% | Internet                               │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  * Wi-Fi 6 | = Ethernet 1 | v VPN 1 | + Saved 4
+╭ Devices ────────────╮╭ * Wi-Fi · not scanned ────────────────────────────────────────────────────╮
+│ * wlan0    connected││ * home-5G                                   WPA2   5G ****  92% 5180 MHz *│
+│ = eth0  disconnected││ * office                                    WPA3 2.4G ***-  70% 2437 MHz +│
+│── Radios ───────────││ * Corp                                    802.1X   5G ****  80% 5180 MHz  │
+│ * Wi-Fi           on││ * neighbours                                WPA2 2.4G ***-  61% 2437 MHz  │
+│ * WWAN        absent││ * Campus-Guest-WiFi-Visitors-5GHz!          WPA2   5G ***-  55% 5180 MHz  │
+│                     ││ * Cafe_Free                                 open 2.4G **--  34% 2437 MHz  │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     ││                                                                           │
+│                     │╰───────────────────────────────────────────────────────────────────────────╯
+│                     │╭ home-5G ──────────────────────────────────────────────────────────────────╮
+│                     ││ SSID      home-5G                                                         │
+│                     ││ Interface wlan0                                                           │
+│                     ││ Security  WPA2                                                            │
+│                     ││ Band      5G                                                              │
+│                     ││ Frequency 5180 MHz                                                        │
+│                     ││ Signal    92%                                                             │
+│                     ││ BSSID     aa:bb:cc:dd:ee:01                                               │
+│                     ││ State     connected                                                       │
+╰─────────────────────╯╰───────────────────────────────────────────────────────────────────────────╯
+ NORMAL | * wlan0 · home-5G | 192.168.1.42/24 | **** 92% | Internet
  ? help   Enter connect   d disconnect   x forget   a autoconnect   R edit   H add hidden   w wi-fi

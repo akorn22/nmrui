@@ -989,3 +989,40 @@ fn agent_owned_profile_auth_failure_retries_silently() {
         _ => panic!("expected Activate"),
     }
 }
+
+#[test]
+fn details_action_falls_back_to_a_toast_when_the_panel_is_visible() {
+    let mut app = app();
+    app.dispatch(
+        Action::Resize {
+            width: 100,
+            height: 28,
+        },
+        now(),
+    );
+    select_wifi(&mut app, "home-5G");
+    app.dispatch(Action::Details, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(
+        app.toasts()
+            .iter()
+            .last()
+            .is_some_and(|toast| toast.text() == "Details are already shown")
+    );
+}
+
+#[test]
+fn details_action_opens_the_modal_without_a_visible_panel() {
+    let mut app = app();
+    // Too short for the stacked panel, so details fall back to the modal.
+    app.dispatch(
+        Action::Resize {
+            width: 100,
+            height: 14,
+        },
+        now(),
+    );
+    select_wifi(&mut app, "home-5G");
+    app.dispatch(Action::Details, now());
+    assert!(matches!(app.mode(), Mode::Details(_)));
+}
