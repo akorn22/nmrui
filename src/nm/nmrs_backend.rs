@@ -38,10 +38,7 @@ impl NmrsBackend {
     async fn active_uuid_for(&self, target: &Target) -> Result<Option<Uuid>, AppError> {
         let snapshot = self.nm.snapshot().await.map_err(AppError::from)?;
         let uuid = match target {
-            Target::Wifi {
-                existing: Some(uuid),
-                ..
-            } => snapshot
+            Target::HiddenProfile { uuid, .. } => snapshot
                 .active_connections
                 .iter()
                 .find(|connection| {
@@ -319,20 +316,7 @@ impl NetworkBackend for NmrsBackend {
                 security,
                 interface,
                 hidden,
-                existing,
             } => {
-                // Existing hidden profiles keep their stored security, so no
-                // password is required or accepted here.
-                if *hidden && existing.is_some() {
-                    return self
-                        .activate_hidden(
-                            ssid,
-                            nmrs::WifiSecurity::Open,
-                            interface.as_deref(),
-                            *existing,
-                        )
-                        .await;
-                }
                 let credentials = wifi_credentials(*security, secret)?;
                 if *hidden {
                     self.activate_hidden(ssid, credentials, interface.as_deref(), None)
@@ -343,6 +327,21 @@ impl NetworkBackend for NmrsBackend {
                         .await
                         .map_err(AppError::from)
                 }
+            }
+            // A matched hidden profile keeps its stored security, so no
+            // password is required or accepted here.
+            Target::HiddenProfile {
+                ssid,
+                uuid,
+                interface,
+            } => {
+                self.activate_hidden(
+                    ssid,
+                    nmrs::WifiSecurity::Open,
+                    interface.as_deref(),
+                    Some(*uuid),
+                )
+                .await
             }
             // `Target::Profile` intentionally uses the credentials already
             // stored in the profile.
@@ -392,7 +391,7 @@ impl NetworkBackend for NmrsBackend {
             // not switched yet must leave the pre-existing connection alone.
             // Only deactivate an active Wi-Fi connection that matches the
             // attempted SSID (and interface, when known).
-            Target::Wifi { .. } => {
+            Target::Wifi { .. } | Target::HiddenProfile { .. } => {
                 let Some(uuid) = self.active_uuid_for(target).await? else {
                     return Ok(());
                 };
@@ -464,7 +463,9 @@ impl NetworkBackend for NmrsBackend {
     async fn forget(&self, target: &Target) -> Result<(), AppError> {
         match target {
             Target::Wifi { ssid, .. } => self.nm.forget(ssid).await.map_err(AppError::from),
-            Target::Profile { uuid, .. }
+            // Remove only the matched profile, not every profile with this SSID.
+            Target::HiddenProfile { uuid, .. }
+            | Target::Profile { uuid, .. }
             | Target::WifiProfile { uuid, .. }
             | Target::Vpn { uuid } => self
                 .nm

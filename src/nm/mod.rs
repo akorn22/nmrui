@@ -166,12 +166,17 @@ pub enum Target {
         interface: Option<String>,
         /// Whether the network does not broadcast its SSID.
         hidden: bool,
-        /// Existing saved Wi-Fi profile to update instead of creating a new one.
-        ///
-        /// The UI resolves this by SSID and connection type, never by the
-        /// profile's display name, so a renamed profile is found again and a
-        /// wired/VPN profile with the same name is never modified.
-        existing: Option<Uuid>,
+    },
+    /// A hidden network whose SSID matched an existing saved Wi-Fi profile:
+    /// activated through that profile, keeping its stored security.
+    ///
+    /// The UI resolves this by SSID and connection type, never by the
+    /// profile's display name, so a renamed profile is found again and a
+    /// wired/VPN profile with the same name is never modified.
+    HiddenProfile {
+        ssid: String,
+        uuid: Uuid,
+        interface: Option<String>,
     },
     Profile {
         uuid: Uuid,
@@ -195,7 +200,7 @@ impl Target {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::Wifi { ssid, .. } => ssid.clone(),
+            Self::Wifi { ssid, .. } | Self::HiddenProfile { ssid, .. } => ssid.clone(),
             Self::Profile { uuid, .. } | Self::WifiProfile { uuid, .. } => {
                 format!("profile {uuid}")
             }
@@ -207,12 +212,10 @@ impl Target {
     #[must_use]
     pub fn needs_password(&self) -> bool {
         match self {
+            Self::Wifi { security, .. } => security.needs_password(),
             // An existing profile keeps its stored security settings; there is
             // no security choice to honour and no reason to prompt up front.
-            Self::Wifi {
-                existing: Some(_), ..
-            } => false,
-            Self::Wifi { security, .. } => security.needs_password(),
+            Self::HiddenProfile { .. } => false,
             Self::WifiProfile { .. } => true,
             Self::Profile { .. } | Self::Vpn { .. } => false,
         }
@@ -581,6 +584,18 @@ mod tests {
             }
             .needs_password()
         );
+    }
+
+    #[test]
+    fn hidden_profile_uses_stored_security_and_ssid_label() {
+        let uuid = Uuid::from_u128(9);
+        let target = Target::HiddenProfile {
+            ssid: "office".into(),
+            uuid,
+            interface: Some("wlan0".into()),
+        };
+        assert!(!target.needs_password());
+        assert_eq!(target.label(), "office");
     }
 
     #[test]

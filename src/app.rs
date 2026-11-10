@@ -256,10 +256,8 @@ impl App {
             // A hidden-network add that matched an existing saved Wi-Fi
             // profile has no fresh password yet. If activation fails, prompt
             // and update only that profile's PSK.
-            Target::Wifi {
-                existing: Some(uuid),
-                interface,
-                ..
+            Target::HiddenProfile {
+                uuid, interface, ..
             } => RetryPlan::Password(Target::WifiProfile {
                 uuid: *uuid,
                 interface: interface.clone(),
@@ -733,12 +731,19 @@ impl App {
                         existing,
                         ..
                     } => {
-                        let target = Target::Wifi {
-                            ssid,
-                            security,
-                            interface: self.default_wifi_interface(),
-                            hidden: true,
-                            existing,
+                        let interface = self.default_wifi_interface();
+                        let target = match existing {
+                            Some(uuid) => Target::HiddenProfile {
+                                ssid,
+                                uuid,
+                                interface,
+                            },
+                            None => Target::Wifi {
+                                ssid,
+                                security,
+                                interface,
+                                hidden: true,
+                            },
                         };
                         self.start_target(target, now, commands)
                     }
@@ -1040,7 +1045,6 @@ impl App {
                     security: network.security,
                     interface: Some(network.interface.clone()),
                     hidden: false,
-                    existing: None,
                 })
             }
             Tab::Ethernet => {
@@ -1080,7 +1084,6 @@ impl App {
                             security: network.security,
                             interface: Some(network.interface.clone()),
                             hidden: false,
-                            existing: None,
                         })
                     })
             }

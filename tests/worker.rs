@@ -125,7 +125,6 @@ fn target() -> Target {
         security: SecurityKind::Wpa2,
         interface: Some("wlan0".into()),
         hidden: false,
-        existing: None,
     }
 }
 

@@ -494,7 +494,6 @@ fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
                     security: SecurityKind::Wpa3,
                     interface: Some(interface),
                     hidden: true,
-                    existing: None,
                 } if ssid == "secret-net" && interface == "wlan0"
             ));
             assert_eq!(
@@ -527,7 +526,6 @@ fn hidden_open_network_connects_without_a_password() {
                     ssid,
                     hidden: true,
                     security: nmru::nm::SecurityKind::Open,
-                    existing: None,
                     ..
                 } if ssid == "hidden-open"
             ));
@@ -589,16 +587,53 @@ fn hidden_wifi_reuses_the_saved_wifi_profile_found_by_ssid() {
             assert!(secret.is_none());
             assert!(matches!(
                 target,
-                Target::Wifi {
+                Target::HiddenProfile {
                     ssid,
-                    hidden: true,
-                    existing: Some(uuid),
+                    uuid,
                     ..
                 } if ssid == "office" && *uuid == OFFICE
             ));
         }
         _ => panic!("expected Activate"),
     }
+}
+
+#[test]
+fn hidden_profile_auth_failure_retries_as_wifi_profile() {
+    let mut app = app();
+    app.dispatch(Action::AddConnection, now());
+    for character in "office".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let dispatch = app.dispatch(Action::Enter, now());
+    let (attempt, target) = common::activate_command(&dispatch.commands);
+    assert!(matches!(
+        &target,
+        Target::HiddenProfile {
+            ssid,
+            uuid,
+            ..
+        } if ssid == "office" && *uuid == OFFICE
+    ));
+
+    app.handle_backend_event(
+        BackendEvent::ActivationResult {
+            attempt: AttemptId::new(attempt),
+            target,
+            result: Err(AppError::AuthFailed),
+        },
+        now(),
+    );
+
+    // The stored profile keeps its security, so a reject must retry by UUID
+    // and update only that profile's PSK.
+    let Mode::Connect(ConnectFlow::NeedPassword(flow)) = app.mode() else {
+        panic!("expected a password prompt for the hidden profile");
+    };
+    assert!(matches!(
+        flow.target(),
+        Target::WifiProfile { uuid, .. } if *uuid == OFFICE
+    ));
 }
 
 #[test]
@@ -618,7 +653,6 @@ fn hidden_wifi_does_not_reuse_a_non_wifi_profile_with_the_same_name() {
                 Target::Wifi {
                     ssid,
                     hidden: true,
-                    existing: None,
                     ..
                 } if ssid == "wg-home"
             ));
