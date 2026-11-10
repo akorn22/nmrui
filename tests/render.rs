@@ -174,3 +174,16 @@ fn ascii_fallback() {
     let app = app();
     assert_snapshot!(render(&app, WIDTH, HEIGHT, true));
 }
+
+#[test]
+fn wide_layout() {
+    let app = app();
+    assert_snapshot!(render(&app, 160, 45, false));
+}
+
+#[test]
+fn ethernet_tab() {
+    let mut app = app();
+    dispatch(&mut app, Action::SetTab(1));
+    assert_snapshot!(render(&app, WIDTH, HEIGHT, false));
+}

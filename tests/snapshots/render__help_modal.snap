@@ -3,15 +3,15 @@ source: tests/render.rs
 expression: "render(&app, WIDTH, HEIGHT, false)"
 ---
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│  󰤨 Wi-Fi 5 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                                                  │
+│  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Devices ──────────────╮╭ 󰤨 Wi-Fi · not scanned ──────────────────────────────────────────────────╮
-│ 󰤨 wlan0   ╭ Keybindings ─────────────────────────────────────────────────────────────╮  ▂▄▆█  92%│
-│ 󰈀 eth0    │ j / k, ↓ / ↑      move selection                                         │  ▂▄▆_  70%│
-│           │ g / G             top / bottom                                           │  ▂▄▆█  80%│
-│           │ Ctrl-d / Ctrl-u   half page down / up                                    │  ▂▄▆_  61%│
-│           │ Tab / Shift-Tab   switch pane                                            │  ▂▄__  34%│
-│           │ h / l, 1–4        switch tab                                             │           │
+│ 󰤨 wlan0   ╭ Keybindings ─────────────────────────────────────────────────────────────╮ 5180 MHz 󰄬│
+│ 󰈀 eth0    │ j / k, ↓ / ↑      move selection                                         │ 2437 MHz 󰉉│
+│           │ g / G             top / bottom                                           │ 5180 MHz  │
+│           │ Ctrl-d / Ctrl-u   half page down / up                                    │ 2437 MHz  │
+│           │ Tab / Shift-Tab   switch pane                                            │ 5180 MHz  │
+│           │ h / l, 1–4        switch tab                                             │ 2437 MHz  │
 │           │ Enter             connect / activate                                     │           │
 │           │ d                 disconnect                                             │           │
 │           │ x                 forget saved profile                                   │           │

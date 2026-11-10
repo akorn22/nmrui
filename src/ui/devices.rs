@@ -11,7 +11,9 @@ use ratatui::{
 use crate::app::App;
 use crate::state::nav::Pane;
 use crate::ui::Ui;
-use crate::ui::list::{device_line, fit, paint_selection, pane_block, visible_range};
+use crate::ui::list::{
+    device_columns, device_line, fit, paint_selection, pane_block, visible_range,
+};
 
 pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
     let theme = &ui.theme;
@@ -39,6 +41,7 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
         .min(devices.len().saturating_sub(1));
     let height = device_area.height as usize;
     let (start, end) = visible_range(height, selected, devices.len());
+    let widths = device_columns(&devices, ui, device_area.width as usize);
 
     if devices.is_empty() {
         frame.render_widget(
@@ -61,7 +64,7 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
         if index == selected && active {
             paint_selection(frame, rect, theme);
         }
-        let line = device_line(device, device_area.width as usize, ui);
+        let line = device_line(device, &widths, ui);
         frame.render_widget(
             Paragraph::new(line).style(Style::default().bg(if index == selected && active {
                 theme.selection()

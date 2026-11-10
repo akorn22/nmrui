@@ -14,39 +14,31 @@ use crate::nm::{Device, DeviceKind, SavedKind, SavedProfile, VpnProfile, WifiNet
 use crate::state::nav::{Pane, Tab};
 use crate::theme::Theme;
 use crate::ui::Ui;
+use crate::ui::columns::{self, Align, Cell, Column};
 use crate::widgets::signal;
 
-/// Truncate to `width` display cells, using an ellipsis when necessary.
-#[must_use]
-pub fn fit(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    if UnicodeWidthStr::width(text) <= width {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    let mut used = 0usize;
-    for character in text.chars() {
-        let char_width = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-        if used + char_width + 1 > width {
-            break;
-        }
-        out.push(character);
-        used += char_width;
-    }
-    out.push('…');
-    out
+pub use crate::ui::columns::{fit, pad};
+
+/// A list row that knows its columns and can build their cells.
+///
+/// Widths are resolved once per list from the natural (widest-content) widths
+/// of *every* row, so the columns stay aligned while scrolling.
+trait Row {
+    /// Column specs, in display order.
+    const COLUMNS: &'static [Column];
+    /// One cell per column, in display order.
+    fn cells(&self, ui: &Ui) -> Vec<Cell>;
 }
 
-/// Truncate and pad to exactly `width` display cells.
-#[must_use]
-pub fn pad(text: &str, width: usize) -> String {
-    let fitted = fit(text, width);
-    let used = UnicodeWidthStr::width(fitted.as_str());
-    let mut out = fitted;
-    out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
-    out
+/// Widest content per column across every row of a list.
+fn natural_widths<T: Row>(rows: &[T], ui: &Ui) -> Vec<usize> {
+    let mut widths = vec![0usize; T::COLUMNS.len()];
+    for row in rows {
+        for (slot, cell) in widths.iter_mut().zip(row.cells(ui)) {
+            *slot = (*slot).max(UnicodeWidthStr::width(cell.text.as_str()));
+        }
+    }
+    widths
 }
 
 /// Visible row range for a scrolled list that keeps `selected` on screen.
@@ -143,72 +135,72 @@ pub fn draw(frame: &mut Frame, app: &App, ui: &Ui, area: Rect) {
 
 fn draw_wifi(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let networks = app.visible_networks();
+    let rows: Vec<WifiRow<'_>> = networks.into_iter().map(WifiRow).collect();
     draw_rows(
         frame,
         ui,
         inner,
         selected,
         app.nav().pane() == Pane::List,
-        &networks,
-        |network, width, ui| wifi_line(network, width, ui),
+        &rows,
     )
 }
 
 fn draw_ethernet(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let devices = app.visible_ethernet();
+    let rows: Vec<EthernetRow<'_>> = devices.into_iter().map(EthernetRow).collect();
     draw_rows(
         frame,
         ui,
         inner,
         selected,
         app.nav().pane() == Pane::List,
-        &devices,
-        |device, width, ui| ethernet_line(device, width, ui),
+        &rows,
     )
 }
 
 fn draw_vpns(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let vpns = app.visible_vpns();
+    let rows: Vec<VpnRow<'_>> = vpns.into_iter().map(VpnRow).collect();
     draw_rows(
         frame,
         ui,
         inner,
         selected,
         app.nav().pane() == Pane::List,
-        &vpns,
-        |vpn, width, ui| vpn_line(vpn, width, ui),
+        &rows,
     )
 }
 
 fn draw_saved(frame: &mut Frame, app: &App, ui: &Ui, inner: Rect, selected: usize) -> usize {
     let saved = app.visible_saved();
+    let rows: Vec<SavedRow<'_>> = saved.into_iter().map(SavedRow).collect();
     draw_rows(
         frame,
         ui,
         inner,
         selected,
         app.nav().pane() == Pane::List,
-        &saved,
-        |profile, width, ui| saved_line(profile, width, ui),
+        &rows,
     )
 }
 
 /// Render one-line rows with scrolling and selection highlighting.
 ///
-/// `rows` is a slice of references; the closure receives the inner reference.
-fn draw_rows<'a, T>(
+/// Column widths are resolved across all of `rows` (not just the visible
+/// slice) so scrolling does not make the columns jump.
+fn draw_rows<T: Row>(
     frame: &mut Frame,
     ui: &Ui,
     inner: Rect,
     selected: usize,
     list_active: bool,
     rows: &[T],
-    line: impl Fn(&T, usize, &Ui) -> Line<'a>,
 ) -> usize {
     let theme = &ui.theme;
     let height = inner.height as usize;
     let (start, end) = visible_range(height, selected, rows.len());
-    let width = inner.width as usize;
+    let widths = columns::layout(T::COLUMNS, &natural_widths(rows, ui), inner.width as usize);
 
     for (row, item) in rows[start..end].iter().enumerate() {
         let index = start + row;
@@ -216,7 +208,7 @@ fn draw_rows<'a, T>(
         if list_active && index == selected {
             paint_selection(frame, rect, theme);
         }
-        let line = line(item, width, ui);
+        let line = columns::line(&widths, T::COLUMNS, item.cells(ui));
         frame.render_widget(
             Paragraph::new(line).style(Style::default().bg(if list_active && index == selected {
                 theme.selection()
@@ -229,192 +221,295 @@ fn draw_rows<'a, T>(
     rows.len()
 }
 
-fn wifi_line<'a>(network: &WifiNetwork, width: usize, ui: &Ui) -> Line<'a> {
-    let theme = &ui.theme;
-    let ssid_width = width.saturating_sub(2 + 9 + 5 + 5 + 3 + 2).max(6);
-    let signal_color = signal::color(network.signal, theme);
-    let security_color = security_color(network.security, theme);
-    let suffix = if network.active {
-        Span::styled(
-            format!(" {}", theme.icons.connected),
-            Style::default()
-                .fg(theme.green())
-                .add_modifier(Modifier::BOLD),
-        )
-    } else if network.saved {
-        Span::styled(
-            format!(" {}", theme.icons.saved),
-            Style::default().fg(theme.muted()),
-        )
-    } else {
-        Span::raw(" ")
-    };
+const WIFI_COLUMNS: &[Column] = &[
+    Column::keep(2, Align::Left),      // leading icon
+    Column::flex(6, Align::Left),      // SSID
+    Column::keep(0, Align::Right),     // security
+    Column::keep(0, Align::Right),     // band
+    Column::keep(0, Align::Right),     // signal bars
+    Column::keep(0, Align::Right),     // signal %
+    Column::optional(1, Align::Right), // frequency
+    Column::optional(0, Align::Right), // BSSID
+    Column::keep(0, Align::Right),     // connected/saved marker
+];
 
-    Line::from(vec![
-        Span::styled(
-            format!(" {} ", theme.icons.wifi),
-            Style::default().fg(if network.active {
+struct WifiRow<'a>(&'a WifiNetwork);
+
+impl Row for WifiRow<'_> {
+    const COLUMNS: &'static [Column] = WIFI_COLUMNS;
+
+    fn cells(&self, ui: &Ui) -> Vec<Cell> {
+        let theme = &ui.theme;
+        let network = self.0;
+        let signal_color = signal::color(network.signal, theme);
+        let ssid_style = Style::default()
+            .fg(if network.active {
                 theme.green()
             } else {
-                theme.blue()
-            }),
-        ),
-        Span::styled(
-            pad(&network.ssid, ssid_width),
-            Style::default()
-                .fg(if network.active {
+                theme.fg()
+            })
+            .add_modifier(if network.active {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        let marker = if network.active {
+            Cell::new(
+                theme.icons.connected,
+                Style::default()
+                    .fg(theme.green())
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else if network.saved {
+            Cell::new(theme.icons.saved, Style::default().fg(theme.muted()))
+        } else {
+            Cell::new(" ", Style::default())
+        };
+        vec![
+            Cell::new(
+                format!(" {}", theme.icons.wifi),
+                Style::default().fg(if network.active {
                     theme.green()
                 } else {
-                    theme.fg()
-                })
-                .add_modifier(if network.active {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
+                    theme.blue()
                 }),
-        ),
-        Span::styled(
-            pad(network.security.label(), 9),
-            Style::default().fg(security_color),
-        ),
-        Span::styled(pad(network.band(), 5), Style::default().fg(theme.muted())),
-        Span::styled(
-            format!("{} ", signal::bars(network.signal, theme)),
-            Style::default().fg(signal_color),
-        ),
-        Span::styled(
-            format!("{:>3}% ", network.signal),
-            Style::default().fg(signal_color),
-        ),
-        suffix,
-    ])
+            ),
+            Cell::new(network.ssid.clone(), ssid_style),
+            Cell::new(
+                network.security.label(),
+                Style::default().fg(security_color(network.security, theme)),
+            ),
+            Cell::new(network.band(), Style::default().fg(theme.muted())),
+            Cell::new(
+                signal::bars(network.signal, theme),
+                Style::default().fg(signal_color),
+            ),
+            Cell::new(
+                format!("{:>3}%", network.signal),
+                Style::default().fg(signal_color),
+            ),
+            Cell::new(
+                network
+                    .frequency_mhz
+                    .map_or_else(String::new, |mhz| format!("{mhz} MHz")),
+                Style::default().fg(theme.muted()),
+            ),
+            Cell::new(
+                network.bssid.clone().unwrap_or_default(),
+                Style::default().fg(theme.muted()),
+            ),
+            marker,
+        ]
+    }
 }
 
-fn ethernet_line<'a>(device: &Device, width: usize, ui: &Ui) -> Line<'a> {
-    let theme = &ui.theme;
-    let ip = device.ip4.as_deref().unwrap_or("—");
-    let speed = device
-        .speed_mbps
-        .filter(|speed| *speed > 0)
-        .map_or_else(|| "—".into(), |speed| format!("{speed}M"));
-    let interface_width = 12.min(width / 4).max(6);
-    let state_width = 12.min(width / 4).max(6);
-    let speed_width = 6;
-    let ip_width = width
-        .saturating_sub(2 + interface_width + state_width + speed_width + 2)
-        .max(6);
-    let state_color = if device.state.is_connected() {
-        theme.green()
-    } else if device.state.is_transitional() {
-        theme.yellow()
-    } else {
-        theme.muted()
-    };
-    let suffix = if device.state.is_connected() {
-        Span::styled(
-            format!(" {}", theme.icons.connected),
-            Style::default().fg(theme.green()),
-        )
-    } else {
-        Span::raw(" ")
-    };
+const ETHERNET_COLUMNS: &[Column] = &[
+    Column::keep(2, Align::Left),      // leading icon
+    Column::flex(4, Align::Left),      // interface
+    Column::keep(0, Align::Right),     // state
+    Column::keep(0, Align::Right),     // IPv4
+    Column::keep(0, Align::Right),     // speed
+    Column::optional(0, Align::Right), // MAC
+    Column::optional(1, Align::Right), // active connection name
+    Column::keep(0, Align::Right),     // connected marker
+];
 
-    Line::from(vec![
-        Span::styled(
-            format!(" {} ", theme.icons.ethernet),
-            Style::default().fg(theme.cyan()),
-        ),
-        Span::styled(
-            pad(&device.interface, interface_width),
-            Style::default().fg(theme.fg()),
-        ),
-        Span::styled(
-            pad(device.state.label(), state_width),
-            Style::default().fg(state_color),
-        ),
-        Span::styled(pad(ip, ip_width), Style::default().fg(theme.fg())),
-        Span::styled(pad(&speed, speed_width), Style::default().fg(theme.muted())),
-        suffix,
-    ])
+struct EthernetRow<'a>(&'a Device);
+
+impl Row for EthernetRow<'_> {
+    const COLUMNS: &'static [Column] = ETHERNET_COLUMNS;
+
+    fn cells(&self, ui: &Ui) -> Vec<Cell> {
+        let theme = &ui.theme;
+        let device = self.0;
+        let state_color = if device.state.is_connected() {
+            theme.green()
+        } else if device.state.is_transitional() {
+            theme.yellow()
+        } else {
+            theme.muted()
+        };
+        let ip = device.ip4.as_deref().unwrap_or("—");
+        let speed = device
+            .speed_mbps
+            .filter(|speed| *speed > 0)
+            .map_or_else(|| "—".to_owned(), |speed| format!("{speed}M"));
+        let marker = if device.state.is_connected() {
+            Cell::new(theme.icons.connected, Style::default().fg(theme.green()))
+        } else {
+            Cell::new(" ", Style::default())
+        };
+        vec![
+            Cell::new(
+                format!(" {}", theme.icons.ethernet),
+                Style::default().fg(theme.cyan()),
+            ),
+            Cell::new(device.interface.clone(), Style::default().fg(theme.fg())),
+            Cell::new(device.state.label(), Style::default().fg(state_color)),
+            Cell::new(ip, Style::default().fg(theme.fg())),
+            Cell::new(speed, Style::default().fg(theme.muted())),
+            Cell::new(
+                device.mac.clone().unwrap_or_default(),
+                Style::default().fg(theme.muted()),
+            ),
+            Cell::new(
+                device.active_connection.clone().unwrap_or_default(),
+                Style::default().fg(theme.muted()),
+            ),
+            marker,
+        ]
+    }
 }
 
-fn vpn_line<'a>(vpn: &VpnProfile, width: usize, ui: &Ui) -> Line<'a> {
-    let theme = &ui.theme;
-    let name_width = width.saturating_sub(2 + 12 + 8 + 2).max(8);
-    let state_color = if vpn.active {
-        theme.green()
-    } else {
-        theme.muted()
-    };
-    let suffix = if vpn.active {
-        Span::styled(
-            format!(" {}", theme.icons.connected),
-            Style::default().fg(theme.green()),
-        )
-    } else {
-        Span::raw(" ")
-    };
-    Line::from(vec![
-        Span::styled(
-            format!(" {} ", theme.icons.vpn),
-            Style::default().fg(theme.purple()),
-        ),
-        Span::styled(pad(&vpn.id, name_width), Style::default().fg(theme.fg())),
-        Span::styled(pad(&vpn.provider, 12), Style::default().fg(theme.muted())),
-        Span::styled(
-            pad(if vpn.active { "connected" } else { "inactive" }, 8),
-            Style::default().fg(state_color),
-        ),
-        suffix,
-    ])
+const VPN_COLUMNS: &[Column] = &[
+    Column::keep(2, Align::Left),      // leading icon
+    Column::flex(6, Align::Left),      // name
+    Column::keep(0, Align::Right),     // provider
+    Column::keep(0, Align::Right),     // state
+    Column::optional(0, Align::Right), // interface
+    Column::keep(0, Align::Right),     // connected marker
+];
+
+struct VpnRow<'a>(&'a VpnProfile);
+
+impl Row for VpnRow<'_> {
+    const COLUMNS: &'static [Column] = VPN_COLUMNS;
+
+    fn cells(&self, ui: &Ui) -> Vec<Cell> {
+        let theme = &ui.theme;
+        let vpn = self.0;
+        let state_color = if vpn.active {
+            theme.green()
+        } else {
+            theme.muted()
+        };
+        let marker = if vpn.active {
+            Cell::new(theme.icons.connected, Style::default().fg(theme.green()))
+        } else {
+            Cell::new(" ", Style::default())
+        };
+        vec![
+            Cell::new(
+                format!(" {}", theme.icons.vpn),
+                Style::default().fg(theme.purple()),
+            ),
+            Cell::new(vpn.id.clone(), Style::default().fg(theme.fg())),
+            Cell::new(vpn.provider.clone(), Style::default().fg(theme.muted())),
+            Cell::new(
+                if vpn.active { "connected" } else { "inactive" },
+                Style::default().fg(state_color),
+            ),
+            Cell::new(
+                vpn.interface.clone().unwrap_or_default(),
+                Style::default().fg(theme.muted()),
+            ),
+            marker,
+        ]
+    }
 }
 
-fn saved_line<'a>(profile: &SavedProfile, width: usize, ui: &Ui) -> Line<'a> {
-    let theme = &ui.theme;
-    let name_width = width.saturating_sub(2 + 12 + 6 + 2).max(8);
-    let kind_color = match &profile.kind {
-        SavedKind::Wifi { .. } => theme.blue(),
-        SavedKind::Ethernet => theme.cyan(),
-        SavedKind::Vpn { .. } => theme.purple(),
-        SavedKind::Other { .. } => theme.muted(),
-    };
-    let icon = match &profile.kind {
-        SavedKind::Wifi { .. } => theme.icons.wifi,
-        SavedKind::Ethernet => theme.icons.ethernet,
-        SavedKind::Vpn { .. } => theme.icons.vpn,
-        SavedKind::Other { .. } => theme.icons.saved,
-    };
-    let suffix = if profile.active {
-        Span::styled(
-            format!(" {}", theme.icons.connected),
-            Style::default().fg(theme.green()),
-        )
-    } else {
-        Span::raw(" ")
-    };
-    Line::from(vec![
-        Span::styled(format!(" {icon} "), Style::default().fg(kind_color)),
-        Span::styled(
-            pad(&profile.id, name_width),
-            Style::default().fg(theme.fg()),
-        ),
-        Span::styled(
-            pad(&fit(&profile.kind.label(), 12), 12),
-            Style::default().fg(kind_color),
-        ),
-        Span::styled(
-            pad(
+const SAVED_COLUMNS: &[Column] = &[
+    Column::keep(2, Align::Left),             // leading icon
+    Column::flex(6, Align::Left),             // name
+    Column::keep(0, Align::Right).capped(12), // kind
+    Column::keep(0, Align::Right),            // auto/manual
+    Column::optional(0, Align::Right),        // interface
+    Column::keep(0, Align::Right),            // connected marker
+];
+
+struct SavedRow<'a>(&'a SavedProfile);
+
+impl Row for SavedRow<'_> {
+    const COLUMNS: &'static [Column] = SAVED_COLUMNS;
+
+    fn cells(&self, ui: &Ui) -> Vec<Cell> {
+        let theme = &ui.theme;
+        let profile = self.0;
+        let kind_color = match &profile.kind {
+            SavedKind::Wifi { .. } => theme.blue(),
+            SavedKind::Ethernet => theme.cyan(),
+            SavedKind::Vpn { .. } => theme.purple(),
+            SavedKind::Other { .. } => theme.muted(),
+        };
+        let icon = match &profile.kind {
+            SavedKind::Wifi { .. } => theme.icons.wifi,
+            SavedKind::Ethernet => theme.icons.ethernet,
+            SavedKind::Vpn { .. } => theme.icons.vpn,
+            SavedKind::Other { .. } => theme.icons.saved,
+        };
+        let marker = if profile.active {
+            Cell::new(theme.icons.connected, Style::default().fg(theme.green()))
+        } else {
+            Cell::new(" ", Style::default())
+        };
+        vec![
+            Cell::new(format!(" {icon}"), Style::default().fg(kind_color)),
+            Cell::new(profile.id.clone(), Style::default().fg(theme.fg())),
+            Cell::new(profile.kind.label(), Style::default().fg(kind_color)),
+            Cell::new(
                 if profile.autoconnect {
                     "auto"
                 } else {
                     "manual"
                 },
-                6,
+                Style::default().fg(theme.muted()),
             ),
-            Style::default().fg(theme.muted()),
-        ),
-        suffix,
-    ])
+            Cell::new(
+                profile.interface.clone().unwrap_or_default(),
+                Style::default().fg(theme.muted()),
+            ),
+            marker,
+        ]
+    }
+}
+
+const DEVICE_COLUMNS: &[Column] = &[
+    Column::keep(2, Align::Left),  // leading icon
+    Column::flex(4, Align::Left),  // interface
+    Column::keep(0, Align::Right), // state
+];
+
+struct DeviceRow<'a>(&'a Device);
+
+impl Row for DeviceRow<'_> {
+    const COLUMNS: &'static [Column] = DEVICE_COLUMNS;
+
+    fn cells(&self, ui: &Ui) -> Vec<Cell> {
+        let theme = &ui.theme;
+        let device = self.0;
+        let state_color = if device.state.is_connected() {
+            theme.green()
+        } else if device.state.is_transitional() {
+            theme.yellow()
+        } else if device.state == crate::nm::DeviceState::Unavailable {
+            theme.muted()
+        } else {
+            theme.fg()
+        };
+        let icon = match device.kind {
+            DeviceKind::Wifi => theme.icons.wifi,
+            DeviceKind::Ethernet => theme.icons.ethernet,
+            DeviceKind::Vpn => theme.icons.vpn,
+            DeviceKind::Other => theme.icons.dot,
+        };
+        vec![
+            Cell::new(format!(" {icon}"), Style::default().fg(theme.blue())),
+            Cell::new(device.interface.clone(), Style::default().fg(theme.fg())),
+            Cell::new(device.state.label(), Style::default().fg(state_color)),
+        ]
+    }
+}
+
+/// Resolve the sidebar device column widths for `devices`.
+#[must_use]
+pub fn device_columns(devices: &[&Device], ui: &Ui, available: usize) -> Vec<usize> {
+    let rows: Vec<DeviceRow<'_>> = devices.iter().copied().map(DeviceRow).collect();
+    columns::layout(DEVICE_COLUMNS, &natural_widths(&rows, ui), available)
+}
+
+/// Device row used by the sidebar.
+pub fn device_line<'a>(device: &Device, widths: &[usize], ui: &Ui) -> Line<'a> {
+    columns::line(widths, DEVICE_COLUMNS, DeviceRow(device).cells(ui))
 }
 
 fn security_color(security: crate::nm::SecurityKind, theme: &Theme) -> ratatui::style::Color {
@@ -461,38 +556,4 @@ fn empty_message(tab: Tab, app: &App) -> (&'static str, &'static str) {
         ),
         Tab::Saved => ("No saved profiles", "connect to a network to create one"),
     }
-}
-
-/// Device row used by the sidebar.
-pub fn device_line<'a>(device: &Device, width: usize, ui: &Ui) -> Line<'a> {
-    let theme = &ui.theme;
-    let state_color = if device.state.is_connected() {
-        theme.green()
-    } else if device.state.is_transitional() {
-        theme.yellow()
-    } else if device.state == crate::nm::DeviceState::Unavailable {
-        theme.muted()
-    } else {
-        theme.fg()
-    };
-    let icon = match device.kind {
-        DeviceKind::Wifi => theme.icons.wifi,
-        DeviceKind::Ethernet => theme.icons.ethernet,
-        DeviceKind::Vpn => theme.icons.vpn,
-        DeviceKind::Other => theme.icons.dot,
-    };
-    let state_width = 10;
-    let interface_width = width.saturating_sub(2 + 2 + state_width + 1).max(5);
-    Line::from(vec![
-        Span::styled(format!(" {icon} "), Style::default().fg(theme.blue())),
-        Span::styled(
-            pad(&device.interface, interface_width),
-            Style::default().fg(theme.fg()),
-        ),
-        Span::raw(" "),
-        Span::styled(
-            pad(device.state.label(), state_width),
-            Style::default().fg(state_color),
-        ),
-    ])
 }

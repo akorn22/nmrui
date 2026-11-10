@@ -97,6 +97,16 @@ pub fn snapshot() -> Snapshot {
                 saved: false,
                 bssid: Some("aa:bb:cc:dd:ee:05".into()),
             },
+            WifiNetwork {
+                ssid: "Campus-Guest-WiFi-Visitors-5GHz!".into(),
+                interface: "wlan0".into(),
+                security: nmru::nm::SecurityKind::Wpa2,
+                signal: 55,
+                frequency_mhz: Some(5180),
+                active: false,
+                saved: false,
+                bssid: Some("aa:bb:cc:dd:ee:06".into()),
+            },
         ],
         saved: vec![
             SavedProfile {

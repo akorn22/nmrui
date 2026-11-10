@@ -3,15 +3,15 @@ source: tests/render.rs
 expression: "render(&app, 80, 24, false)"
 ---
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  󰤨 Wi-Fi 5 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                              │
+│  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Devices ───────────╮╭ 󰤨 Wi-Fi · not scanned ─────────────────────────────────╮
-│ 󰤨 wlan0 connected  ││ 󰤨 home-5G                       WPA2     5G   ▂▄▆█  92%│
-│ 󰈀 eth0  disconnec… ││ 󰤨 office                        WPA3     2.4G ▂▄▆_  70%│
-│                    ││ 󰤨 Corp                          802.1X   5G   ▂▄▆█  80%│
-│                    ││ 󰤨 neighbours                    WPA2     2.4G ▂▄▆_  61%│
-│                    ││ 󰤨 Cafe_Free                     open     2.4G ▂▄__  34%│
-│                    ││                                                        │
+│ 󰤨 wla…    connected││ 󰤨 home-5G                         WPA2   5G ▂▄▆█  92% 󰄬│
+│ 󰈀 eth0 disconnected││ 󰤨 office                          WPA3 2.4G ▂▄▆_  70% 󰉉│
+│                    ││ 󰤨 Corp                          802.1X   5G ▂▄▆█  80%  │
+│                    ││ 󰤨 neighbours                      WPA2 2.4G ▂▄▆_  61%  │
+│                    ││ 󰤨 Campus-Guest-WiFi-Visitors-5…   WPA2   5G ▂▄▆_  55%  │
+│                    ││ 󰤨 Cafe_Free                       open 2.4G ▂▄__  34%  │
 │                    ││                                                        │
 │                    ││                                                        │
 │                    ││                                                        │

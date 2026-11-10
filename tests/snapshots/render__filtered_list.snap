@@ -3,11 +3,11 @@ source: tests/render.rs
 expression: "render(&app, WIDTH, HEIGHT, false)"
 ---
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│  󰤨 Wi-Fi 5 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                                                  │
+│  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Devices ──────────────╮╭ 󰤨 Wi-Fi · not scanned  /of ─────────────────────────────────────────────╮
-│ 󰤨 wlan0    connected  ││ 󰤨 office                                         WPA3     2.4G ▂▄▆_  70%│
-│ 󰈀 eth0     disconnec… ││                                                                         │
+│ 󰤨 wlan0      connected││ 󰤨 office                WPA3 2.4G ▂▄▆_  70% 2437 MHz aa:bb:cc:dd:ee:02 󰉉│
+│ 󰈀 eth0    disconnected││                                                                         │
 │                       ││                                                                         │
 │                       ││                                                                         │
 │                       ││                                                                         │

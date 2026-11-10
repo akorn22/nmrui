@@ -1,5 +1,6 @@
 //! Rendering entry point.
 
+pub mod columns;
 pub mod devices;
 pub mod keyhints;
 pub mod layout;

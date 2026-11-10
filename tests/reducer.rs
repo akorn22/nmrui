@@ -411,7 +411,14 @@ fn networks_sort_active_then_saved_then_signal() {
         .collect::<Vec<_>>();
     assert_eq!(
         order,
-        vec!["home-5G", "office", "Corp", "neighbours", "Cafe_Free"]
+        vec![
+            "home-5G",
+            "office",
+            "Corp",
+            "neighbours",
+            "Campus-Guest-WiFi-Visitors-5GHz!",
+            "Cafe_Free"
+        ]
     );
 }
 
