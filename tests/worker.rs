@@ -13,7 +13,7 @@ use nmru::{
     action::{AgentReply, BackendEvent, Command, Operation, SecretAnswer, SecretRequestId},
     nm::worker,
     nm::{
-        AppError, BackendEvents, NetworkBackend, SecurityKind, Snapshot, Target,
+        AppError, BackendEvents, NetworkBackend, RawSettings, SecurityKind, Snapshot, Target,
         secrets::{FakeStore, SecretStore},
     },
     state::connect::AttemptId,
@@ -106,6 +106,18 @@ impl NetworkBackend for FakeBackend {
     }
 
     async fn forget(&self, _target: &Target) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn profile_settings(&self, _uuid: uuid::Uuid) -> Result<RawSettings, AppError> {
+        Ok(RawSettings::new())
+    }
+
+    async fn update_profile(
+        &self,
+        _uuid: uuid::Uuid,
+        _settings: RawSettings,
+    ) -> Result<(), AppError> {
         Ok(())
     }
 

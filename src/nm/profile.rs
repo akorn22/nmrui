@@ -1,0 +1,1297 @@
+//! Typed model of a saved NetworkManager profile's settings.
+//!
+//! The module is deliberately free of D-Bus: it turns the raw `GetSettings`
+//! map (the `a{sa{sv}}` shape `nmrs` returns) into [`ProfileSettings`], checks
+//! an edited model with [`validate`] and computes the map to write back with
+//! [`edit_to_map`].
+//!
+//! Two NetworkManager behaviours shape the write path:
+//!
+//! 1. Several settings are returned twice: the current key and a deprecated
+//!    twin. NetworkManager ignores the new value while the deprecated twin is
+//!    still present, so writing a field also removes its twin. The twins are
+//!    `addresses`/`address-data`, `dns`/`dns-data` and `routes`/`route-data`
+//!    for `ipv4`/`ipv6`, and `cloned-mac-address`/`assigned-mac-address` for
+//!    `802-3-ethernet`/`802-11-wireless`.
+//! 2. `Update` replaces the whole profile, so [`edit_to_map`] starts from the
+//!    original map and changes only the fields that differ. Unknown sections
+//!    and keys, and secrets that `GetSettings` never returns, survive
+//!    untouched.
+
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr},
+    str::FromStr,
+};
+
+use nmrs::raw::zvariant::{OwnedValue, Str, Value};
+use uuid::Uuid;
+
+/// The raw `GetSettings` map: section name → key → value.
+pub type RawSettings = HashMap<String, HashMap<String, OwnedValue>>;
+
+const CONNECTION: &str = "connection";
+const WIRELESS: &str = "802-11-wireless";
+const WIRELESS_SECURITY: &str = "802-11-wireless-security";
+const ETHERNET: &str = "802-3-ethernet";
+const IPV4: &str = "ipv4";
+const IPV6: &str = "ipv6";
+
+/// Deprecated twin of `assigned-mac-address` in both Ethernet and Wi-Fi.
+const MAC_TWIN: &str = "cloned-mac-address";
+
+// ---------------------------------------------------------------------------
+// Model
+// ---------------------------------------------------------------------------
+
+/// The parts of a saved profile the Wi-Fi and Ethernet editors work with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileSettings {
+    pub connection: ConnectionSettings,
+    pub wireless: Option<WirelessSettings>,
+    pub security: Option<WirelessSecurity>,
+    pub ethernet: Option<EthernetSettings>,
+    pub ipv4: IpSettings<Ipv4Addr>,
+    pub ipv6: IpSettings<Ipv6Addr>,
+}
+
+/// The `connection` section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    /// `connection.id`, the user-visible name.
+    pub id: String,
+    /// `connection.uuid`, read-only.
+    pub uuid: Uuid,
+    /// `connection.interface-name`; `None` means NetworkManager picks one.
+    pub interface_name: Option<String>,
+    /// `connection.autoconnect`; `None` means NetworkManager's default (`true`).
+    pub autoconnect: Option<bool>,
+    /// `connection.autoconnect-priority`; `None` means the default (`0`).
+    pub autoconnect_priority: Option<i32>,
+}
+
+impl ConnectionSettings {
+    /// Effective autoconnect value, applying NetworkManager's default.
+    #[must_use]
+    pub fn autoconnect(&self) -> bool {
+        self.autoconnect.unwrap_or(true)
+    }
+
+    /// Effective autoconnect priority, applying NetworkManager's default.
+    #[must_use]
+    pub fn autoconnect_priority(&self) -> i32 {
+        self.autoconnect_priority.unwrap_or(0)
+    }
+}
+
+/// The `802-11-wireless` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WirelessSettings {
+    /// Raw SSID bytes; an SSID is not required to be UTF-8.
+    pub ssid: Vec<u8>,
+    /// `hidden`; `None` means the default (`false`).
+    pub hidden: Option<bool>,
+    /// `band`; `None` means NetworkManager picks the band.
+    pub band: Band,
+    /// `bssid`; an optional 6-byte access point address.
+    pub bssid: Option<[u8; 6]>,
+    /// `assigned-mac-address` (or the deprecated `cloned-mac-address`).
+    pub assigned_mac: Option<MacSetting>,
+    /// `mtu`; `None` means NetworkManager's default.
+    pub mtu: Option<u32>,
+}
+
+/// The `802-11-wireless.band` setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Band {
+    /// No band restriction.
+    #[default]
+    None,
+    /// 5 GHz (`a`).
+    A,
+    /// 2.4 GHz (`bg`).
+    Bg,
+}
+
+impl Band {
+    fn parse(value: &str) -> Self {
+        match value {
+            "a" => Self::A,
+            "bg" => Self::Bg,
+            _ => Self::None,
+        }
+    }
+
+    fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::A => Some("a"),
+            Self::Bg => Some("bg"),
+        }
+    }
+}
+
+/// A `cloned-mac-address` / `assigned-mac-address` value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MacSetting {
+    Preserve,
+    Permanent,
+    Random,
+    Stable,
+    /// A concrete 6-byte MAC address.
+    Address([u8; 6]),
+    /// A value that is neither a MAC nor a keyword; kept so validation can
+    /// reject it without losing the user's input.
+    Other(String),
+}
+
+impl MacSetting {
+    /// Parse a MAC address or one of NetworkManager's keywords.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "preserve" => Self::Preserve,
+            "permanent" => Self::Permanent,
+            "random" => Self::Random,
+            "stable" => Self::Stable,
+            _ => match parse_mac(value) {
+                Some(bytes) => Self::Address(bytes),
+                None => Self::Other(value.to_owned()),
+            },
+        }
+    }
+
+    /// Render the value the way NetworkManager's `s` property expects it.
+    #[must_use]
+    pub fn as_str(&self) -> String {
+        match self {
+            Self::Preserve => "preserve".into(),
+            Self::Permanent => "permanent".into(),
+            Self::Random => "random".into(),
+            Self::Stable => "stable".into(),
+            Self::Address(bytes) => format_mac(bytes),
+            Self::Other(value) => value.clone(),
+        }
+    }
+
+    /// Whether the value is a valid MAC or a known keyword.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !matches!(self, Self::Other(_))
+    }
+}
+
+/// The `802-11-wireless-security` section (secrets excluded).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WirelessSecurity {
+    /// `key-mgmt`; `None` means the key is absent.
+    pub key_mgmt: Option<KeyMgmt>,
+    /// `psk-flags`.
+    pub psk_flags: PskFlags,
+}
+
+/// The `802-11-wireless-security.key-mgmt` setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyMgmt {
+    None,
+    WpaPsk,
+    Sae,
+    /// Any other key-management mode, passed through unchanged.
+    Other(String),
+}
+
+impl KeyMgmt {
+    fn parse(value: &str) -> Self {
+        match value {
+            "none" => Self::None,
+            "wpa-psk" => Self::WpaPsk,
+            "sae" => Self::Sae,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::None => "none",
+            Self::WpaPsk => "wpa-psk",
+            Self::Sae => "sae",
+            Self::Other(value) => value,
+        }
+    }
+}
+
+/// `psk-flags` split into the storage choice and the remaining bits.
+///
+/// The low two bits select the storage: `0` system, `1` agent-owned (wallet)
+/// and `2` not saved (ask every time). Bit `0x4` (not required) and any other
+/// bits are kept in [`extra`](Self::extra) and written back unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PskFlags {
+    pub storage: PskStorage,
+    pub extra: u32,
+}
+
+/// Where the Wi-Fi passphrase is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PskStorage {
+    /// Stored in the profile (value `0`).
+    #[default]
+    System,
+    /// Agent-owned: asked of a secret agent, i.e. the wallet (value `1`).
+    Wallet,
+    /// Not saved: asked on every activation (value `2`).
+    AskEveryTime,
+}
+
+impl PskFlags {
+    /// Split a raw `psk-flags` value into a storage choice and extra bits.
+    #[must_use]
+    pub fn from_bits(flags: u32) -> Self {
+        let storage = match flags & 0b11 {
+            0 => PskStorage::System,
+            1 => PskStorage::Wallet,
+            2 => PskStorage::AskEveryTime,
+            // `3` sets both agent-owned and not-saved; treat agent-owned as
+            // authoritative. NetworkManager never produces this in practice.
+            _ => PskStorage::Wallet,
+        };
+        Self {
+            storage,
+            extra: flags & !0b11,
+        }
+    }
+
+    /// Recombine the storage choice and the preserved bits.
+    #[must_use]
+    pub fn to_bits(self) -> u32 {
+        let storage = match self.storage {
+            PskStorage::System => 0,
+            PskStorage::Wallet => 1,
+            PskStorage::AskEveryTime => 2,
+        };
+        storage | self.extra
+    }
+}
+
+/// The `802-3-ethernet` section.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EthernetSettings {
+    /// `mtu`; `None` means NetworkManager's default.
+    pub mtu: Option<u32>,
+    /// `assigned-mac-address` (or the deprecated `cloned-mac-address`).
+    pub assigned_mac: Option<MacSetting>,
+}
+
+/// The `ipv4` or `ipv6` section. `A` is [`Ipv4Addr`] or [`Ipv6Addr`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpSettings<A> {
+    pub method: IpMethod,
+    pub addresses: Vec<IpAddress<A>>,
+    /// The `gateway` key is a string on the wire; validation checks the family.
+    pub gateway: Option<String>,
+    /// `dns-data`, as NetworkManager reports it (strings).
+    pub dns: Vec<String>,
+    pub dns_search: Vec<String>,
+    pub routes: Vec<IpRoute<A>>,
+    /// `ignore-auto-dns`; `None` means the default (`false`).
+    pub ignore_auto_dns: Option<bool>,
+}
+
+impl<A> Default for IpSettings<A> {
+    fn default() -> Self {
+        Self {
+            method: IpMethod::Auto,
+            addresses: Vec::new(),
+            gateway: None,
+            dns: Vec::new(),
+            dns_search: Vec::new(),
+            routes: Vec::new(),
+            ignore_auto_dns: None,
+        }
+    }
+}
+
+/// An address with its prefix length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpAddress<A> {
+    pub address: A,
+    pub prefix: u8,
+}
+
+/// A static route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpRoute<A> {
+    pub dest: A,
+    pub prefix: u8,
+    pub next_hop: Option<A>,
+    pub metric: Option<u32>,
+}
+
+/// The `ipv4.method` / `ipv6.method` setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpMethod {
+    Auto,
+    Manual,
+    LinkLocal,
+    Shared,
+    Disabled,
+    Ignore,
+    Dhcp,
+    /// Any other method, passed through unchanged.
+    Other(String),
+}
+
+impl IpMethod {
+    fn parse(value: &str) -> Self {
+        match value {
+            "auto" => Self::Auto,
+            "manual" => Self::Manual,
+            "link-local" => Self::LinkLocal,
+            "shared" => Self::Shared,
+            "disabled" => Self::Disabled,
+            "ignore" => Self::Ignore,
+            "dhcp" => Self::Dhcp,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+            Self::LinkLocal => "link-local",
+            Self::Shared => "shared",
+            Self::Disabled => "disabled",
+            Self::Ignore => "ignore",
+            Self::Dhcp => "dhcp",
+            Self::Other(value) => value,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------
+
+/// A key whose value had an unexpected D-Bus type. The field keeps its default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseWarning {
+    pub section: String,
+    pub key: String,
+}
+
+/// The result of [`parse`]: the typed settings plus any warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedProfile {
+    pub settings: ProfileSettings,
+    pub warnings: Vec<ParseWarning>,
+}
+
+/// Parse a raw `GetSettings` map into the typed model.
+///
+/// Missing keys become NetworkManager's defaults. A key whose value has the
+/// wrong D-Bus type is reported as a [`ParseWarning`] and treated as missing.
+/// This function never panics on malformed input.
+#[must_use]
+pub fn parse(raw: &RawSettings) -> ParsedProfile {
+    let mut warnings = Vec::new();
+    let empty = HashMap::new();
+    let connection_section = raw.get(CONNECTION).unwrap_or(&empty);
+    let connection = parse_connection(connection_section, &mut warnings);
+    let wireless = raw
+        .get(WIRELESS)
+        .map(|section| parse_wireless(section, &mut warnings));
+    let security = raw
+        .get(WIRELESS_SECURITY)
+        .map(|section| parse_security(section, &mut warnings));
+    let ethernet = raw
+        .get(ETHERNET)
+        .map(|section| parse_ethernet(section, &mut warnings));
+    let ipv4 = parse_ip::<Ipv4Addr>(raw.get(IPV4), IPV4, &mut warnings);
+    let ipv6 = parse_ip::<Ipv6Addr>(raw.get(IPV6), IPV6, &mut warnings);
+    ParsedProfile {
+        settings: ProfileSettings {
+            connection,
+            wireless,
+            security,
+            ethernet,
+            ipv4,
+            ipv6,
+        },
+        warnings,
+    }
+}
+
+fn parse_connection(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> ConnectionSettings {
+    let id = take::<String>(section, CONNECTION, "id", warnings).unwrap_or_default();
+    let uuid = take::<String>(section, CONNECTION, "uuid", warnings)
+        .and_then(|value| Uuid::parse_str(&value).ok())
+        .unwrap_or_default();
+    let interface_name =
+        take::<String>(section, CONNECTION, "interface-name", warnings).filter(|v| !v.is_empty());
+    let autoconnect = take::<bool>(section, CONNECTION, "autoconnect", warnings);
+    let autoconnect_priority = take::<i32>(section, CONNECTION, "autoconnect-priority", warnings);
+    ConnectionSettings {
+        id,
+        uuid,
+        interface_name,
+        autoconnect,
+        autoconnect_priority,
+    }
+}
+
+fn parse_wireless(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> WirelessSettings {
+    let ssid = take::<Vec<u8>>(section, WIRELESS, "ssid", warnings).unwrap_or_default();
+    let hidden = take::<bool>(section, WIRELESS, "hidden", warnings);
+    let band = take::<String>(section, WIRELESS, "band", warnings)
+        .map(|value| Band::parse(&value))
+        .unwrap_or_default();
+    let bssid = take::<Vec<u8>>(section, WIRELESS, "bssid", warnings)
+        .and_then(|bytes| bytes.try_into().ok());
+    let assigned_mac = parse_assigned_mac(section, WIRELESS, warnings);
+    let mtu = take::<u32>(section, WIRELESS, "mtu", warnings);
+    WirelessSettings {
+        ssid,
+        hidden,
+        band,
+        bssid,
+        assigned_mac,
+        mtu,
+    }
+}
+
+fn parse_security(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> WirelessSecurity {
+    let key_mgmt = take::<String>(section, WIRELESS_SECURITY, "key-mgmt", warnings)
+        .map(|value| KeyMgmt::parse(&value));
+    let psk_flags = take::<u32>(section, WIRELESS_SECURITY, "psk-flags", warnings)
+        .map(PskFlags::from_bits)
+        .unwrap_or_default();
+    WirelessSecurity {
+        key_mgmt,
+        psk_flags,
+    }
+}
+
+fn parse_ethernet(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> EthernetSettings {
+    let mtu = take::<u32>(section, ETHERNET, "mtu", warnings);
+    let assigned_mac = parse_assigned_mac(section, ETHERNET, warnings);
+    EthernetSettings { mtu, assigned_mac }
+}
+
+/// Read the assigned MAC, preferring `assigned-mac-address` and falling back to
+/// the deprecated `cloned-mac-address` (`ay`) only when it is absent.
+fn parse_assigned_mac(
+    section: &HashMap<String, OwnedValue>,
+    section_name: &str,
+    warnings: &mut Vec<ParseWarning>,
+) -> Option<MacSetting> {
+    if section.contains_key("assigned-mac-address") {
+        return take::<String>(section, section_name, "assigned-mac-address", warnings)
+            .map(|value| MacSetting::parse(&value));
+    }
+    take::<Vec<u8>>(section, section_name, "cloned-mac-address", warnings)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(MacSetting::Address)
+}
+
+fn parse_ip<A: IpFamily>(
+    section: Option<&HashMap<String, OwnedValue>>,
+    name: &str,
+    warnings: &mut Vec<ParseWarning>,
+) -> IpSettings<A> {
+    let Some(section) = section else {
+        return IpSettings::default();
+    };
+    let method = take::<String>(section, name, "method", warnings)
+        .map(|value| IpMethod::parse(&value))
+        .unwrap_or(IpMethod::Auto);
+
+    let addresses = if section.contains_key("address-data") {
+        take_with(
+            section,
+            name,
+            "address-data",
+            warnings,
+            current_addresses::<A>,
+        )
+        .unwrap_or_default()
+    } else if section.contains_key("addresses") {
+        take_with(section, name, "addresses", warnings, A::legacy_addresses).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let gateway = take::<String>(section, name, "gateway", warnings).filter(|v| !v.is_empty());
+
+    let dns = if section.contains_key("dns-data") {
+        take::<Vec<String>>(section, name, "dns-data", warnings).unwrap_or_default()
+    } else if section.contains_key("dns") {
+        take_with(section, name, "dns", warnings, A::legacy_dns).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let dns_search = take::<Vec<String>>(section, name, "dns-search", warnings).unwrap_or_default();
+
+    let routes = if section.contains_key("route-data") {
+        take_with(section, name, "route-data", warnings, current_routes::<A>).unwrap_or_default()
+    } else if section.contains_key("routes") {
+        take_with(section, name, "routes", warnings, A::legacy_routes).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let ignore_auto_dns = take::<bool>(section, name, "ignore-auto-dns", warnings);
+
+    IpSettings {
+        method,
+        addresses,
+        gateway,
+        dns,
+        dns_search,
+        routes,
+        ignore_auto_dns,
+    }
+}
+
+/// Decode `section[key]` as `T`, warning when the key is present but wrong.
+fn take<T>(
+    section: &HashMap<String, OwnedValue>,
+    section_name: &str,
+    key: &str,
+    warnings: &mut Vec<ParseWarning>,
+) -> Option<T>
+where
+    T: TryFrom<OwnedValue>,
+{
+    let value = section.get(key)?;
+    match decode::<T>(value) {
+        Some(value) => Some(value),
+        None => {
+            warnings.push(ParseWarning {
+                section: section_name.to_owned(),
+                key: key.to_owned(),
+            });
+            None
+        }
+    }
+}
+
+/// Like [`take`], but with a custom extractor for nested D-Bus structures.
+fn take_with<T>(
+    section: &HashMap<String, OwnedValue>,
+    section_name: &str,
+    key: &str,
+    warnings: &mut Vec<ParseWarning>,
+    extract: impl FnOnce(&OwnedValue) -> Option<T>,
+) -> Option<T> {
+    let value = section.get(key)?;
+    match extract(value) {
+        Some(value) => Some(value),
+        None => {
+            warnings.push(ParseWarning {
+                section: section_name.to_owned(),
+                key: key.to_owned(),
+            });
+            None
+        }
+    }
+}
+
+/// Decode a `Value`, stripping the `v` boxes NetworkManager wraps `a{sv}`
+/// values in.
+fn decode<T: TryFrom<OwnedValue>>(value: &OwnedValue) -> Option<T> {
+    let owned = unbox(value)?;
+    T::try_from(owned).ok()
+}
+
+fn unbox(value: &OwnedValue) -> Option<OwnedValue> {
+    let mut inner: &Value = value;
+    while let Value::Value(boxed) = inner {
+        inner = boxed;
+    }
+    OwnedValue::try_from(inner).ok()
+}
+
+/// Decode `address-data` (`aa{sv}` with `address` and `prefix`).
+fn current_addresses<A: IpFamily>(value: &OwnedValue) -> Option<Vec<IpAddress<A>>> {
+    let rows: Vec<HashMap<String, OwnedValue>> = decode(value)?;
+    rows.iter()
+        .map(|row| {
+            let address = decode::<String>(row.get("address")?)?;
+            let prefix = decode::<u32>(row.get("prefix")?)?;
+            Some(IpAddress {
+                address: A::parse(&address)?,
+                prefix: prefix as u8,
+            })
+        })
+        .collect()
+}
+
+/// Decode `route-data` (`aa{sv}` with `dest`, `prefix`, `next-hop`, `metric`).
+fn current_routes<A: IpFamily>(value: &OwnedValue) -> Option<Vec<IpRoute<A>>> {
+    let rows: Vec<HashMap<String, OwnedValue>> = decode(value)?;
+    rows.iter()
+        .map(|row| {
+            let dest = decode::<String>(row.get("dest")?)?;
+            let prefix = decode::<u32>(row.get("prefix")?)?;
+            let next_hop = match row.get("next-hop") {
+                Some(value) => Some(A::parse(&decode::<String>(value)?)?),
+                None => None,
+            };
+            let metric = match row.get("metric") {
+                Some(value) => Some(decode::<u32>(value)?),
+                None => None,
+            };
+            Some(IpRoute {
+                dest: A::parse(&dest)?,
+                prefix: prefix as u8,
+                next_hop,
+                metric,
+            })
+        })
+        .collect()
+}
+
+/// Address-family helpers used while parsing and validating.
+trait IpFamily: Copy + PartialEq + std::fmt::Display {
+    const MAX_PREFIX: u8;
+
+    fn parse(text: &str) -> Option<Self>;
+    fn legacy_addresses(value: &OwnedValue) -> Option<Vec<IpAddress<Self>>>;
+    fn legacy_dns(value: &OwnedValue) -> Option<Vec<String>>;
+    fn legacy_routes(value: &OwnedValue) -> Option<Vec<IpRoute<Self>>>;
+}
+
+impl IpFamily for Ipv4Addr {
+    const MAX_PREFIX: u8 = 32;
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::from_str(text).ok()
+    }
+
+    /// The deprecated `addresses` (`aau`) stores each address as a `u32` whose
+    /// bytes, in memory, are the address octets. `to_ne_bytes` recovers them;
+    /// `Ipv4Addr::from` would byte-swap on a little-endian host.
+    fn legacy_addresses(value: &OwnedValue) -> Option<Vec<IpAddress<Self>>> {
+        let rows: Vec<Vec<u32>> = decode(value)?;
+        rows.iter()
+            .map(|row| {
+                let address = *row.first()?;
+                let prefix = *row.get(1)?;
+                Some(IpAddress {
+                    address: Self::from(address.to_ne_bytes()),
+                    prefix: prefix as u8,
+                })
+            })
+            .collect()
+    }
+
+    fn legacy_dns(value: &OwnedValue) -> Option<Vec<String>> {
+        let servers: Vec<u32> = decode(value)?;
+        Some(
+            servers
+                .into_iter()
+                .map(|server| Self::from(server.to_ne_bytes()).to_string())
+                .collect(),
+        )
+    }
+
+    fn legacy_routes(value: &OwnedValue) -> Option<Vec<IpRoute<Self>>> {
+        let rows: Vec<Vec<u32>> = decode(value)?;
+        rows.iter()
+            .map(|row| {
+                let dest = *row.first()?;
+                let prefix = *row.get(1)?;
+                // A next-hop of 0 means the route is on-link.
+                let next_hop = row
+                    .get(2)
+                    .copied()
+                    .filter(|value| *value != 0)
+                    .map(|value| Self::from(value.to_ne_bytes()));
+                let metric = row.get(3).copied();
+                Some(IpRoute {
+                    dest: Self::from(dest.to_ne_bytes()),
+                    prefix: prefix as u8,
+                    next_hop,
+                    metric,
+                })
+            })
+            .collect()
+    }
+}
+
+impl IpFamily for Ipv6Addr {
+    const MAX_PREFIX: u8 = 128;
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::from_str(text).ok()
+    }
+
+    fn legacy_addresses(value: &OwnedValue) -> Option<Vec<IpAddress<Self>>> {
+        let rows: Vec<(Vec<u8>, u32, Vec<u8>)> = decode(value)?;
+        rows.iter()
+            .map(|(address, prefix, _gateway)| {
+                let bytes: [u8; 16] = address.as_slice().try_into().ok()?;
+                Some(IpAddress {
+                    address: Self::from(bytes),
+                    prefix: *prefix as u8,
+                })
+            })
+            .collect()
+    }
+
+    fn legacy_dns(value: &OwnedValue) -> Option<Vec<String>> {
+        let servers: Vec<Vec<u8>> = decode(value)?;
+        servers
+            .iter()
+            .map(|server| {
+                let bytes: [u8; 16] = server.as_slice().try_into().ok()?;
+                Some(Self::from(bytes).to_string())
+            })
+            .collect()
+    }
+
+    fn legacy_routes(value: &OwnedValue) -> Option<Vec<IpRoute<Self>>> {
+        let rows: Vec<(Vec<u8>, u32, Vec<u8>, u32)> = decode(value)?;
+        rows.iter()
+            .map(|(dest, prefix, gateway, metric)| {
+                let bytes: [u8; 16] = dest.as_slice().try_into().ok()?;
+                let next_hop = if gateway.is_empty() {
+                    None
+                } else {
+                    let hop: [u8; 16] = gateway.as_slice().try_into().ok()?;
+                    Some(Self::from(hop))
+                };
+                Some(IpRoute {
+                    dest: Self::from(bytes),
+                    prefix: *prefix as u8,
+                    next_hop,
+                    metric: Some(*metric),
+                })
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+/// A single validation failure, addressed by the settings key it concerns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldError {
+    pub field: String,
+    pub message: String,
+}
+
+impl FieldError {
+    fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// A [`ProfileSettings`] that passed [`validate`].
+///
+/// Only a `ValidProfile` can be handed to [`edit_to_map`], so an invalid model
+/// cannot reach the write path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidProfile(ProfileSettings);
+
+impl ValidProfile {
+    /// The validated settings.
+    #[must_use]
+    pub fn settings(&self) -> &ProfileSettings {
+        &self.0
+    }
+
+    /// Consume the wrapper and return the settings.
+    #[must_use]
+    pub fn into_settings(self) -> ProfileSettings {
+        self.0
+    }
+}
+
+/// Check the rules the editors must enforce. Returns every failure at once.
+pub fn validate(settings: &ProfileSettings) -> Result<ValidProfile, Vec<FieldError>> {
+    let mut errors = Vec::new();
+
+    if settings.connection.id.trim().is_empty() {
+        errors.push(FieldError::new(
+            "connection.id",
+            "connection name cannot be empty",
+        ));
+    }
+
+    if let Some(wireless) = &settings.wireless {
+        if wireless.ssid.is_empty() || wireless.ssid.len() > 32 {
+            errors.push(FieldError::new(
+                "802-11-wireless.ssid",
+                "SSID must be between 1 and 32 bytes",
+            ));
+        }
+        validate_mtu(&mut errors, "802-11-wireless.mtu", wireless.mtu);
+        validate_mac(
+            &mut errors,
+            "802-11-wireless.assigned-mac-address",
+            wireless.assigned_mac.as_ref(),
+        );
+    }
+
+    if let Some(ethernet) = &settings.ethernet {
+        validate_mtu(&mut errors, "802-3-ethernet.mtu", ethernet.mtu);
+        validate_mac(
+            &mut errors,
+            "802-3-ethernet.assigned-mac-address",
+            ethernet.assigned_mac.as_ref(),
+        );
+    }
+
+    validate_ip(&mut errors, IPV4, &settings.ipv4);
+    validate_ip(&mut errors, IPV6, &settings.ipv6);
+
+    if errors.is_empty() {
+        Ok(ValidProfile(settings.clone()))
+    } else {
+        Err(errors)
+    }
+}
+
+fn validate_mtu(errors: &mut Vec<FieldError>, field: &str, mtu: Option<u32>) {
+    if let Some(mtu) = mtu
+        && mtu < 68
+    {
+        errors.push(FieldError::new(field, "MTU must be at least 68"));
+    }
+}
+
+fn validate_mac(errors: &mut Vec<FieldError>, field: &str, mac: Option<&MacSetting>) {
+    if let Some(MacSetting::Other(value)) = mac {
+        errors.push(FieldError::new(
+            field,
+            format!("'{value}' is not a MAC address or a known keyword"),
+        ));
+    }
+}
+
+fn validate_ip<A: IpFamily>(errors: &mut Vec<FieldError>, name: &str, ip: &IpSettings<A>) {
+    let max = A::MAX_PREFIX;
+    for address in &ip.addresses {
+        if address.prefix > max {
+            errors.push(FieldError::new(
+                format!("{name}.addresses"),
+                format!("prefix must be between 0 and {max}"),
+            ));
+        }
+    }
+    for route in &ip.routes {
+        if route.prefix > max {
+            errors.push(FieldError::new(
+                format!("{name}.routes"),
+                format!("prefix must be between 0 and {max}"),
+            ));
+        }
+    }
+    if matches!(ip.method, IpMethod::Manual) && ip.addresses.is_empty() {
+        errors.push(FieldError::new(
+            format!("{name}.addresses"),
+            "manual configuration needs at least one address",
+        ));
+    }
+    if let Some(gateway) = &ip.gateway
+        && A::parse(gateway).is_none()
+    {
+        errors.push(FieldError::new(
+            format!("{name}.gateway"),
+            "gateway is not a valid address for this family",
+        ));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Editing
+// ---------------------------------------------------------------------------
+
+/// Compute the map to write: `original` with only the fields that differ
+/// between `before` and the validated `after` replaced.
+///
+/// Keys that did not change — including unknown sections and keys — are copied
+/// byte for byte from `original`. Writing a field also removes its deprecated
+/// twin. A field edited back to "unset" has its key removed.
+#[must_use]
+pub fn edit_to_map(
+    original: &RawSettings,
+    before: &ProfileSettings,
+    after: &ValidProfile,
+) -> RawSettings {
+    let after = after.settings();
+    let mut map = original.clone();
+    diff_connection(&mut map, &before.connection, &after.connection);
+    diff_wireless(&mut map, before.wireless.as_ref(), after.wireless.as_ref());
+    diff_security(&mut map, before.security.as_ref(), after.security.as_ref());
+    diff_ethernet(&mut map, before.ethernet.as_ref(), after.ethernet.as_ref());
+    diff_ip(&mut map, IPV4, &before.ipv4, &after.ipv4);
+    diff_ip(&mut map, IPV6, &before.ipv6, &after.ipv6);
+    map
+}
+
+fn diff_connection(map: &mut RawSettings, before: &ConnectionSettings, after: &ConnectionSettings) {
+    if before.id != after.id {
+        write_string(map, CONNECTION, "id", Some(after.id.as_str()));
+    }
+    if before.interface_name != after.interface_name {
+        write_string(
+            map,
+            CONNECTION,
+            "interface-name",
+            after.interface_name.as_deref(),
+        );
+    }
+    if before.autoconnect != after.autoconnect {
+        write_scalar(
+            map,
+            CONNECTION,
+            "autoconnect",
+            after.autoconnect.map(OwnedValue::from),
+        );
+    }
+    if before.autoconnect_priority != after.autoconnect_priority {
+        write_scalar(
+            map,
+            CONNECTION,
+            "autoconnect-priority",
+            after.autoconnect_priority.map(OwnedValue::from),
+        );
+    }
+}
+
+fn diff_wireless(
+    map: &mut RawSettings,
+    before: Option<&WirelessSettings>,
+    after: Option<&WirelessSettings>,
+) {
+    let Some(after) = after else {
+        // The section was cleared: drop only the keys we model so unrelated
+        // keys (and secrets) stay put.
+        for key in [
+            "ssid",
+            "hidden",
+            "band",
+            "bssid",
+            "assigned-mac-address",
+            MAC_TWIN,
+            "mtu",
+        ] {
+            remove_key(map, WIRELESS, key);
+        }
+        return;
+    };
+
+    if before.map(|value| value.ssid.as_slice()) != Some(after.ssid.as_slice()) {
+        write_bytes(map, WIRELESS, "ssid", Some(&after.ssid));
+    }
+    if before.and_then(|value| value.hidden) != after.hidden {
+        write_scalar(map, WIRELESS, "hidden", after.hidden.map(OwnedValue::from));
+    }
+    if before.map(|value| value.band).unwrap_or_default() != after.band {
+        write_scalar(map, WIRELESS, "band", after.band.as_str().map(owned_str));
+    }
+    if before.and_then(|value| value.bssid) != after.bssid {
+        write_bytes(
+            map,
+            WIRELESS,
+            "bssid",
+            after.bssid.as_ref().map(|bytes| bytes.as_slice()),
+        );
+    }
+    if before.and_then(|value| value.assigned_mac.as_ref()) != after.assigned_mac.as_ref() {
+        write_pair(
+            map,
+            WIRELESS,
+            "assigned-mac-address",
+            MAC_TWIN,
+            after.assigned_mac.as_ref().map(mac_value),
+        );
+    }
+    if before.and_then(|value| value.mtu) != after.mtu {
+        write_scalar(map, WIRELESS, "mtu", after.mtu.map(OwnedValue::from));
+    }
+}
+
+fn diff_security(
+    map: &mut RawSettings,
+    before: Option<&WirelessSecurity>,
+    after: Option<&WirelessSecurity>,
+) {
+    let before = before.cloned().unwrap_or_default();
+    let after = after.cloned().unwrap_or_default();
+
+    if before.key_mgmt != after.key_mgmt {
+        write_string(
+            map,
+            WIRELESS_SECURITY,
+            "key-mgmt",
+            after.key_mgmt.as_ref().map(KeyMgmt::as_str),
+        );
+    }
+    if before.psk_flags != after.psk_flags {
+        let value = if after.psk_flags == PskFlags::default() {
+            None
+        } else {
+            Some(OwnedValue::from(after.psk_flags.to_bits()))
+        };
+        write_scalar(map, WIRELESS_SECURITY, "psk-flags", value);
+    }
+}
+
+fn diff_ethernet(
+    map: &mut RawSettings,
+    before: Option<&EthernetSettings>,
+    after: Option<&EthernetSettings>,
+) {
+    let Some(after) = after else {
+        for key in ["mtu", "assigned-mac-address", MAC_TWIN] {
+            remove_key(map, ETHERNET, key);
+        }
+        return;
+    };
+
+    if before.and_then(|value| value.mtu) != after.mtu {
+        write_scalar(map, ETHERNET, "mtu", after.mtu.map(OwnedValue::from));
+    }
+    if before.and_then(|value| value.assigned_mac.as_ref()) != after.assigned_mac.as_ref() {
+        write_pair(
+            map,
+            ETHERNET,
+            "assigned-mac-address",
+            MAC_TWIN,
+            after.assigned_mac.as_ref().map(mac_value),
+        );
+    }
+}
+
+fn diff_ip<A: IpFamily>(
+    map: &mut RawSettings,
+    name: &str,
+    before: &IpSettings<A>,
+    after: &IpSettings<A>,
+) {
+    if before.method != after.method {
+        write_string(map, name, "method", Some(after.method.as_str()));
+    }
+    if before.addresses != after.addresses {
+        let value = if after.addresses.is_empty() {
+            None
+        } else {
+            Some(address_data(&after.addresses))
+        };
+        write_pair(map, name, "address-data", "addresses", value);
+    }
+    if before.gateway != after.gateway {
+        write_string(map, name, "gateway", after.gateway.as_deref());
+    }
+    if before.dns != after.dns {
+        let value = if after.dns.is_empty() {
+            None
+        } else {
+            Some(owned(after.dns.clone()))
+        };
+        write_pair(map, name, "dns-data", "dns", value);
+    }
+    if before.dns_search != after.dns_search {
+        let value = if after.dns_search.is_empty() {
+            None
+        } else {
+            Some(owned(after.dns_search.clone()))
+        };
+        write_scalar(map, name, "dns-search", value);
+    }
+    if before.routes != after.routes {
+        let value = if after.routes.is_empty() {
+            None
+        } else {
+            Some(route_data(&after.routes))
+        };
+        write_pair(map, name, "route-data", "routes", value);
+    }
+    if before.ignore_auto_dns != after.ignore_auto_dns {
+        write_scalar(
+            map,
+            name,
+            "ignore-auto-dns",
+            after.ignore_auto_dns.map(OwnedValue::from),
+        );
+    }
+}
+
+fn write_scalar(map: &mut RawSettings, section: &str, key: &str, value: Option<OwnedValue>) {
+    match value {
+        Some(value) => {
+            map.entry(section.to_owned())
+                .or_default()
+                .insert(key.to_owned(), value);
+        }
+        None => remove_key(map, section, key),
+    }
+}
+
+fn remove_key(map: &mut RawSettings, section: &str, key: &str) {
+    if let Some(section) = map.get_mut(section) {
+        section.remove(key);
+    }
+}
+
+/// Write the current key and drop its deprecated twin.
+fn write_pair(
+    map: &mut RawSettings,
+    section: &str,
+    key: &str,
+    deprecated: &str,
+    value: Option<OwnedValue>,
+) {
+    write_scalar(map, section, key, value);
+    remove_key(map, section, deprecated);
+}
+
+fn write_string(map: &mut RawSettings, section: &str, key: &str, value: Option<&str>) {
+    write_scalar(map, section, key, value.map(owned_str));
+}
+
+fn write_bytes(map: &mut RawSettings, section: &str, key: &str, value: Option<&[u8]>) {
+    write_scalar(map, section, key, value.map(|bytes| owned(bytes.to_vec())));
+}
+
+fn owned_str(value: &str) -> OwnedValue {
+    OwnedValue::from(Str::from(value))
+}
+
+fn owned<T>(value: T) -> OwnedValue
+where
+    Value<'static>: From<T>,
+{
+    OwnedValue::try_from(Value::from(value)).expect("value is representable as an owned value")
+}
+
+fn mac_value(mac: &MacSetting) -> OwnedValue {
+    owned_str(&mac.as_str())
+}
+
+/// `address-data`: `aa{sv}` with `address` (`s`) and `prefix` (`u`).
+fn address_data<A: IpFamily>(addresses: &[IpAddress<A>]) -> OwnedValue {
+    let rows: Vec<HashMap<String, Value<'static>>> = addresses
+        .iter()
+        .map(|entry| {
+            let mut row = HashMap::new();
+            row.insert("address".to_owned(), Value::from(entry.address.to_string()));
+            row.insert("prefix".to_owned(), Value::from(u32::from(entry.prefix)));
+            row
+        })
+        .collect();
+    owned(rows)
+}
+
+/// `route-data`: `aa{sv}` with `dest`, `prefix`, `next-hop` and `metric`.
+fn route_data<A: IpFamily>(routes: &[IpRoute<A>]) -> OwnedValue {
+    let rows: Vec<HashMap<String, Value<'static>>> = routes
+        .iter()
+        .map(|route| {
+            let mut row = HashMap::new();
+            row.insert("dest".to_owned(), Value::from(route.dest.to_string()));
+            row.insert("prefix".to_owned(), Value::from(u32::from(route.prefix)));
+            if let Some(next_hop) = route.next_hop {
+                row.insert("next-hop".to_owned(), Value::from(next_hop.to_string()));
+            }
+            if let Some(metric) = route.metric {
+                row.insert("metric".to_owned(), Value::from(metric));
+            }
+            row
+        })
+        .collect();
+    owned(rows)
+}
+
+/// Parse a colon- or hyphen-separated MAC address.
+fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let groups: Vec<&str> = text.split([':', '-']).collect();
+    if groups.len() != 6 {
+        return None;
+    }
+    let mut bytes = [0u8; 6];
+    for (index, group) in groups.iter().enumerate() {
+        if group.len() != 2 {
+            return None;
+        }
+        bytes[index] = u8::from_str_radix(group, 16).ok()?;
+    }
+    Some(bytes)
+}
+
+fn format_mac(bytes: &[u8; 6]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Band, MacSetting, PskFlags, PskStorage, format_mac, parse_mac};
+
+    #[test]
+    fn mac_parsing_accepts_separators_and_rejects_garbage() {
+        assert_eq!(parse_mac("02:00:00:00:00:01"), Some([2, 0, 0, 0, 0, 1]));
+        assert_eq!(parse_mac("02-00-00-00-00-01"), Some([2, 0, 0, 0, 0, 1]));
+        assert_eq!(parse_mac("02:00:00:00:00"), None);
+        assert_eq!(parse_mac("02:00:00:00:00:0"), None);
+        assert_eq!(parse_mac("zz:00:00:00:00:01"), None);
+        assert_eq!(format_mac(&[2, 0, 0, 0, 0, 1]), "02:00:00:00:00:01");
+    }
+
+    #[test]
+    fn mac_settings_round_trip() {
+        for value in ["preserve", "permanent", "random", "stable"] {
+            assert!(MacSetting::parse(value).is_valid());
+            assert_eq!(MacSetting::parse(value).as_str(), value);
+        }
+        let address = MacSetting::parse("02:00:00:00:00:01");
+        assert_eq!(address.as_str(), "02:00:00:00:00:01");
+        assert!(!MacSetting::parse("nonsense").is_valid());
+    }
+
+    #[test]
+    fn band_strings_round_trip() {
+        assert_eq!(Band::parse("a"), Band::A);
+        assert_eq!(Band::parse("bg"), Band::Bg);
+        assert_eq!(Band::parse(""), Band::None);
+        assert_eq!(Band::A.as_str(), Some("a"));
+        assert_eq!(Band::None.as_str(), None);
+    }
+
+    #[test]
+    fn psk_flags_preserve_extra_bits() {
+        assert_eq!(PskFlags::from_bits(0).storage, PskStorage::System);
+        assert_eq!(PskFlags::from_bits(1).storage, PskStorage::Wallet);
+        assert_eq!(PskFlags::from_bits(2).storage, PskStorage::AskEveryTime);
+        assert_eq!(PskFlags::from_bits(5).storage, PskStorage::Wallet);
+        assert_eq!(PskFlags::from_bits(5).extra, 4);
+        for bits in [0, 1, 2, 4, 5, 6] {
+            assert_eq!(PskFlags::from_bits(bits).to_bits(), bits);
+        }
+    }
+}

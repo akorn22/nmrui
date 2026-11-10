@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod nmrs_backend;
+pub mod profile;
 pub mod secrets;
 pub mod worker;
 
@@ -10,6 +11,8 @@ use std::{future::Future, pin::Pin};
 use futures::Stream;
 use thiserror::Error;
 use uuid::Uuid;
+
+pub use profile::{ProfileSettings, RawSettings, ValidProfile};
 
 /// Errors surfaced to the UI. They are intentionally small and human-readable:
 /// the UI only needs enough information to pick a toast or a retry path.
@@ -576,6 +579,27 @@ pub trait NetworkBackend: Send + Sync + 'static {
         &'a self,
         target: &'a Target,
     ) -> impl Future<Output = Result<(), AppError>> + Send + 'a;
+
+    /// Read a saved profile's raw `GetSettings` map.
+    ///
+    /// The map is the input to
+    /// [`profile::parse`](profile::parse) and the base of the map handed back
+    /// to [`update_profile`](Self::update_profile).
+    fn profile_settings(
+        &self,
+        uuid: Uuid,
+    ) -> impl Future<Output = Result<RawSettings, AppError>> + Send + '_;
+
+    /// Replace a saved profile with a complete settings map.
+    ///
+    /// The map is expected to come from
+    /// [`profile::edit_to_map`](profile::edit_to_map), which preserves every
+    /// key it did not change.
+    fn update_profile(
+        &self,
+        uuid: Uuid,
+        settings: RawSettings,
+    ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
 
     fn events(&self) -> impl Future<Output = Result<BackendEvents, AppError>> + Send + '_;
 }

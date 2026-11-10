@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{
     ActiveLink, AppError, BackendEvents, Connectivity, Device, DeviceKind, DeviceState,
-    NetworkBackend, Radios, SavedKind, SavedProfile, SecurityKind, Snapshot, Target, VpnProfile,
-    WifiNetwork,
+    NetworkBackend, Radios, RawSettings, SavedKind, SavedProfile, SecurityKind, Snapshot, Target,
+    VpnProfile, WifiNetwork,
 };
 use nmrs::builders::WifiConnectionBuilder;
 use nmrs::{
@@ -476,6 +476,66 @@ impl NetworkBackend for NmrsBackend {
             .map_err(AppError::from)
     }
 
+    async fn profile_settings(&self, uuid: Uuid) -> Result<RawSettings, AppError> {
+        self.nm
+            .get_saved_connection_raw(&uuid.to_string())
+            .await
+            .map_err(AppError::from)
+    }
+
+    async fn update_profile(&self, uuid: Uuid, settings: RawSettings) -> Result<(), AppError> {
+        use nmrs::raw::zbus::Proxy;
+        use nmrs::raw::zvariant::{DynamicTuple, OwnedObjectPath};
+
+        let connection = self.nm.dbus_connection();
+
+        // Resolve the profile's object path through the Settings interface,
+        // then talk to the Settings.Connection object directly. `nmrs` keeps
+        // both proxies private, so we rebuild the two calls it makes in
+        // `update_saved_connection`, but send our full map instead of a merge.
+        let settings_proxy = Proxy::new(
+            connection,
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager/Settings",
+            "org.freedesktop.NetworkManager.Settings",
+        )
+        .await
+        .map_err(profile_dbus_error)?;
+
+        let path: OwnedObjectPath = settings_proxy
+            .call("GetConnectionByUuid", &DynamicTuple((uuid.to_string(),)))
+            .await
+            .map_err(profile_dbus_error)?;
+
+        let proxy = Proxy::new(
+            connection,
+            "org.freedesktop.NetworkManager",
+            path.as_str(),
+            "org.freedesktop.NetworkManager.Settings.Connection",
+        )
+        .await
+        .map_err(profile_dbus_error)?;
+
+        let unsaved: bool = proxy
+            .get_property("Unsaved")
+            .await
+            .map_err(profile_dbus_error)?;
+
+        let body = DynamicTuple((settings,));
+        if unsaved {
+            proxy
+                .call::<_, _, ()>("UpdateUnsaved", &body)
+                .await
+                .map_err(profile_dbus_error)?;
+        } else {
+            proxy
+                .call::<_, _, ()>("Update", &body)
+                .await
+                .map_err(profile_dbus_error)?;
+        }
+        Ok(())
+    }
+
     async fn forget(&self, target: &Target) -> Result<(), AppError> {
         match target {
             Target::Wifi { ssid, .. } => self.nm.forget(ssid).await.map_err(AppError::from),
@@ -499,6 +559,11 @@ impl NetworkBackend for NmrsBackend {
             }
         })))
     }
+}
+
+/// Map a low-level D-Bus failure from the profile write path to an [`AppError`].
+fn profile_dbus_error(error: nmrs::raw::zbus::Error) -> AppError {
+    AppError::Backend(format!("profile update failed: {error}"))
 }
 
 fn required_secret(secret: Option<&str>) -> Result<String, AppError> {
