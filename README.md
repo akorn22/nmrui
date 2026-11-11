@@ -26,12 +26,13 @@ It never asks for `sudo` and does not create root-owned connection profiles.
 
 ## Features
 
-- Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE), hidden-network joins,
-  disconnect, forget, and saved-profile activation
+- Wi-Fi scanning, connect (open / WPA2-PSK / WPA3-SAE / WPA2-Enterprise with
+  PEAP or TTLS), hidden-network joins, disconnect, forget, and saved-profile
+  activation
 - A shared add/edit profile editor for hidden-network joins, saved-profile
   renaming (`connection.id`), autoconnect, Wi-Fi security (mode, password,
-  password storage), WireGuard (private key, interface, peers), and OpenVPN
-  (`vpn.data` fields, TLS auth direction, password storage)
+  password storage, 802.1X identity and CA), WireGuard (private key, interface,
+  peers), and OpenVPN (`vpn.data` fields, TLS auth direction, password storage)
 - Creating new Wi-Fi, Ethernet and WireGuard profiles from a minimal template,
   and deleting a saved profile from its editor
 - Importing a wg-quick `.conf` file into a prefilled new WireGuard profile for
@@ -137,13 +138,19 @@ Ethernet, `g` picks WireGuard, and `j` / `k` plus `Enter` choose the highlighted
 one. The create form is the same editor as above, opened over a minimal
 template. A new Wi-Fi profile starts as WPA2 with **System** password storage
 and an empty SSID; leave the name empty and the SSID is used as the connection
-name. A new WireGuard profile starts on `wg0`, does not autoconnect, and needs
-an interface name, a private key (`Ctrl-g` generates one) and one IPv4 address;
-its name falls back to the interface name. Saving sends the profile to
-NetworkManager with `Settings.AddConnection`, and a wallet-owned Wi-Fi password
-is stored in the Secret Service like any other. If a saved Wi-Fi profile already
-uses the same SSID, nmru still creates the profile but warns that another
-profile uses it.
+name. The mode can be changed to 802.1X for a WPA2-Enterprise network. A new
+WireGuard profile starts on `wg0`, does not autoconnect, and needs an interface
+name, a private key (`Ctrl-g` generates one) and one IPv4 address; its name
+falls back to the interface name. Saving sends the profile to NetworkManager
+with `Settings.AddConnection`, and a wallet-owned Wi-Fi password is stored in
+the Secret Service like any other. If a saved Wi-Fi profile already uses the
+same SSID, nmru still creates the profile but warns that another profile uses
+it.
+
+Pressing `Enter` on an unsaved 802.1X network opens the new-profile editor with
+the SSID prefilled, the mode set to 802.1X and the cursor on Identity. A saved
+802.1X profile activates through its stored profile as usual. Hidden-network
+entry (`H`) still offers only the personal modes.
 
 `i` in the chooser opens the import prompt: type the path of a wg-quick `.conf`
 file (a leading `~/` is expanded) and press `Enter`. nmru reads at most 1 MiB
@@ -219,12 +226,13 @@ has only been exercised against OpenVPN.
 ### Editing Wi-Fi security
 
 The saved-profile editor's **Security** section is editable for personal Wi-Fi
-profiles (it stays read-only when `key-mgmt` is WEP, enterprise or another mode
-nmru does not model). It has three fields:
+profiles and for WPA2-Enterprise profiles with PEAP or TTLS (it stays read-only
+when `key-mgmt` is WEP or another mode nmru does not model). The personal mode
+has three fields:
 
 | Field | Values |
 |---|---|
-| Mode | Open, WPA2 (`wpa-psk`), WPA3 (`sae`) |
+| Mode | Open, WPA2 (`wpa-psk`), WPA3 (`sae`), 802.1X (`wpa-eap`) |
 | Password | masked; never pre-filled because `GetSettings` has no secrets |
 | Password storage | System (`psk-flags=0`), Wallet (`psk-flags=1`), Ask every time (`psk-flags=2`) |
 
@@ -241,6 +249,34 @@ put in the profile map but saved through the secret agent into the Secret
 Service. Leaving Wallet (for System or Ask every time) deletes the stored wallet
 item. A wallet failure only shows a warning toast — the profile update itself
 still succeeds.
+
+An 802.1X profile adds an **802.1X** section with the EAP method (PEAP or
+TTLS), Phase 2 (the inner authentication methods valid for that method), the
+required Identity, optional Anonymous identity and Domain suffix (recommended),
+the password, and the CA choice:
+
+| CA choice | Written settings |
+|---|---|
+| None | no `ca-cert`; `system-ca-certs` false — the server is not verified |
+| System CA store | `system-ca-certs` true, no `ca-cert` |
+| File | `ca-cert` = `file://<absolute path>` plus a NUL terminator |
+
+Choosing **None** is a deliberate warning row in the form: *no CA: the server is
+not verified*. That is the common university-network setup, not an accident of
+an empty field. A CA stored as a `data:` blob or anything else nmru cannot edit
+is shown read-only and its bytes are preserved. An `eap` value nmru does not
+model (for example TLS/FAST/LEAP, a list, or a missing value) keeps the whole
+`802-1x` section read-only and is never rewritten.
+
+A new 802.1X profile must have an identity and a password when its storage is
+System; an edited profile with an empty password field keeps the stored one.
+The editor offers only System password storage in this version. A loaded
+profile whose `password-flags` is 1 or 2 keeps those flags untouched, shows the
+storage row read-only, and says *agent-owned: editing needs the next version*
+(wallet support arrives with the secret-agent work). On an update NetworkManager
+replaces all secrets of a setting, so nmru reads the current `802-1x` secrets
+with `GetSecrets` and carries them into the map, including
+`private-key-password`, even when only the identity changed.
 
 NetworkManager does not delete a previously stored system password when a
 profile switches to Wallet or Ask every time (`psk-flags` 1 or 2). Switching
@@ -380,10 +416,11 @@ Logs are written to `~/.local/state/nmru/nmru.log`. Passwords are never logged.
 
 ## Security notes
 
-Secrets — WireGuard private keys and peer preshared keys, Wi-Fi PSKs and VPN
-secrets — are never written to the log. Profile maps are redacted before any
-`Debug` output, and `-v`/`-vv` only raise nmru's own log target; other crates,
-including the D-Bus layer, stay at `warn`.
+Secrets — WireGuard private keys and peer preshared keys, Wi-Fi PSKs, 802.1X
+passwords and client-key passwords, and VPN secrets — are never written to the
+log. Profile maps are redacted before any `Debug` output, and `-v`/`-vv` only
+raise nmru's own log target; other crates, including the D-Bus layer, stay at
+`warn`.
 
 The log at `~/.local/state/nmru/nmru.log` is created with mode `0600` inside a
 `0700` directory, and existing files and directories are tightened too. At

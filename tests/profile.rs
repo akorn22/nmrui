@@ -18,10 +18,11 @@ use nmru::nm::{
     AppError, BackendEvents, NetworkBackend, NewProfileKind, RawSettings, Snapshot, Target,
     nmrs_backend::parse_nmcli_import_uuid,
     profile::{
-        self, Band, IpAddress, IpMethod, IpNet, IpRoute, KeyMgmt, MacSetting,
+        self, Band, CaMode, EapMethod, IpAddress, IpMethod, IpNet, IpRoute, KeyMgmt, MacSetting,
         OpenVpnConnectionType, OpenVpnDev, OpenVpnRemoteCertTls, OpenVpnSecretsEdit, OpenVpnTaDir,
-        ParseWarning, ProfileSettings, PskChange, PskFlags, PskStorage, SecurityEdit, SecurityMode,
-        WireguardKey, WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
+        ParseWarning, ProfileSettings, PskChange, PskFlags, PskStorage, RedactedSettings,
+        SecurityEdit, SecurityMode, WireguardKey, WireguardPeer, WireguardPrivateKey,
+        WireguardSecretsEdit,
     },
 };
 use uuid::Uuid;
@@ -826,6 +827,7 @@ fn open_to_wpa2_system_adds_the_section_and_reference() {
         mode: SecurityMode::Wpa2,
         storage: PskStorage::System,
         new_psk: Some(Secret::new("correct horse".into())),
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -850,6 +852,7 @@ fn open_to_wpa3_wallet_adds_the_section_without_a_psk() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::Wallet,
         new_psk: Some(Secret::new("hunter2!".into())),
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -871,6 +874,7 @@ fn wpa2_to_wpa3_changes_only_the_key_management() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::System,
         new_psk: None,
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -891,6 +895,7 @@ fn changing_storage_to_system_writes_psk_flags_and_the_password() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::System,
         new_psk: Some(Secret::new("newpass1".into())),
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -917,6 +922,7 @@ fn a_new_wallet_password_is_not_written_to_the_map() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::Wallet,
         new_psk: Some(Secret::new("newpass1".into())),
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -935,6 +941,7 @@ fn changing_storage_to_wallet_or_ask_never_writes_a_psk() {
             mode: SecurityMode::Wpa2,
             storage,
             new_psk: Some(Secret::new("newpass1".into())),
+            new_eap_password: None,
         };
 
         let out = edit_security(&raw, &model, &edit);
@@ -956,6 +963,7 @@ fn a_new_system_password_writes_only_the_psk() {
         mode: SecurityMode::Wpa2,
         storage: PskStorage::System,
         new_psk: Some(Secret::new("newpass1".into())),
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -975,6 +983,7 @@ fn setting_open_removes_the_section_and_the_reference() {
         mode: SecurityMode::Open,
         storage: PskStorage::System,
         new_psk: None,
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -1002,6 +1011,7 @@ fn changing_storage_preserves_the_extra_psk_flag_bits() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::System,
         new_psk: Some(Secret::new("newpass1".into())),
+        new_eap_password: None,
     };
 
     let out = edit_security(&raw, &model, &edit);
@@ -1028,6 +1038,7 @@ fn leaving_open_requires_a_password() {
         mode: SecurityMode::Wpa2,
         storage: PskStorage::System,
         new_psk: None,
+        new_eap_password: None,
     };
 
     let errors = security_errors(&model, &edit);
@@ -1042,6 +1053,7 @@ fn changing_storage_to_system_requires_a_password() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::System,
         new_psk: None,
+        new_eap_password: None,
     };
 
     let errors = security_errors(&model, &edit);
@@ -1058,6 +1070,7 @@ fn changing_storage_to_wallet_requires_a_password() {
         mode: SecurityMode::Wpa2,
         storage: PskStorage::Wallet,
         new_psk: None,
+        new_eap_password: None,
     };
 
     let errors = security_errors(&model, &edit);
@@ -1075,6 +1088,7 @@ fn switching_to_ask_or_open_needs_no_password() {
             mode,
             storage: PskStorage::AskEveryTime,
             new_psk: None,
+            new_eap_password: None,
         };
         assert!(
             profile::validate(&model, &model, Some(&edit), None, None).is_ok(),
@@ -1090,6 +1104,7 @@ fn an_unchanged_mode_and_storage_needs_no_password() {
         mode: SecurityMode::Wpa3,
         storage: PskStorage::Wallet,
         new_psk: None,
+        new_eap_password: None,
     };
 
     assert!(profile::validate(&model, &model, Some(&edit), None, None).is_ok());
@@ -1103,6 +1118,7 @@ fn a_new_password_must_be_8_to_63_bytes_or_64_hex_digits() {
             mode: SecurityMode::Wpa3,
             storage: PskStorage::Wallet,
             new_psk: Some(Secret::new(psk.to_owned())),
+            new_eap_password: None,
         };
         profile::validate(&model, &model, Some(&edit), None, None)
     };
@@ -1129,6 +1145,7 @@ fn psk_and_interface_limits_are_counted_in_bytes() {
             mode: SecurityMode::Wpa3,
             storage: PskStorage::Wallet,
             new_psk: Some(Secret::new(psk.to_owned())),
+            new_eap_password: None,
         };
         profile::validate(&model, &model, Some(&edit), None, None)
     };
@@ -1152,6 +1169,285 @@ fn psk_and_interface_limits_are_counted_in_bytes() {
         9
     );
     assert!(validate(&broken).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// 802.1X (enterprise Wi-Fi)
+// ---------------------------------------------------------------------------
+
+fn bytes_value(bytes: &[u8]) -> OwnedValue {
+    OwnedValue::try_from(Value::from(bytes.to_vec())).expect("byte array")
+}
+
+fn string_array(values: &[&str]) -> OwnedValue {
+    let values = values
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    OwnedValue::try_from(Value::from(values)).expect("string array")
+}
+
+/// A Wi-Fi profile with the given `802-1x` section entries.
+fn eap_map(entries: Vec<(&str, OwnedValue)>) -> RawSettings {
+    let mut wireless = HashMap::new();
+    wireless.insert("ssid".to_owned(), bytes_value(b"Uni"));
+    wireless.insert("security".to_owned(), owned_str("802-11-wireless-security"));
+    let mut security = HashMap::new();
+    security.insert("key-mgmt".to_owned(), owned_str("wpa-eap"));
+    let section = entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect::<HashMap<_, _>>();
+    let mut connection = HashMap::new();
+    connection.insert("id".to_owned(), owned_str("nmru-fixture-eap"));
+    connection.insert("type".to_owned(), owned_str("802-11-wireless"));
+    connection.insert(
+        "uuid".to_owned(),
+        owned_str("2f6d2c3d-1e06-4ba5-9c71-4a7f6a1f0c11"),
+    );
+    RawSettings::from([
+        ("connection".to_owned(), connection),
+        ("802-11-wireless".to_owned(), wireless),
+        ("802-11-wireless-security".to_owned(), security),
+        ("802-1x".to_owned(), section),
+    ])
+}
+
+fn peap_map() -> RawSettings {
+    eap_map(vec![
+        ("eap", string_array(&["peap"])),
+        ("phase2-auth", owned_str("mschapv2")),
+        ("identity", owned_str("probe-user")),
+    ])
+}
+
+#[test]
+fn parses_the_real_networkmanager_peap_map() {
+    let raw = peap_map();
+    let model = profile::parse(&raw).settings;
+
+    assert_eq!(
+        model
+            .security
+            .as_ref()
+            .and_then(|security| security.key_mgmt.as_ref()),
+        Some(&KeyMgmt::WpaEap)
+    );
+    let eap = model.eap.as_ref().expect("802-1x section");
+    assert_eq!(eap.method, EapMethod::Peap);
+    assert_eq!(eap.phase2_auth, "mschapv2");
+    assert_eq!(eap.identity, "probe-user");
+    assert_eq!(eap.ca, CaMode::None);
+    assert_eq!(eap.password_flags, PskFlags::default());
+    assert!(eap.is_editable());
+}
+
+#[test]
+fn parses_system_and_file_and_stored_ca_modes() {
+    let system = eap_map(vec![
+        ("eap", string_array(&["peap"])),
+        ("identity", owned_str("probe-user")),
+        ("system-ca-certs", OwnedValue::from(true)),
+    ]);
+    let model = profile::parse(&system).settings;
+    assert_eq!(model.eap.expect("802-1x section").ca, CaMode::System);
+
+    let file = eap_map(vec![
+        ("eap", string_array(&["peap"])),
+        ("identity", owned_str("probe-user")),
+        ("ca-cert", bytes_value(b"file:///etc/ssl/uni.pem\0")),
+    ]);
+    let model = profile::parse(&file).settings;
+    assert_eq!(
+        model.eap.expect("802-1x section").ca,
+        CaMode::File("/etc/ssl/uni.pem".to_owned())
+    );
+
+    let stored = eap_map(vec![
+        ("eap", string_array(&["peap"])),
+        ("identity", owned_str("probe-user")),
+        ("ca-cert", bytes_value(b"data:;base64,AAAA\0")),
+    ]);
+    let model = profile::parse(&stored).settings;
+    let raw = stored;
+    assert_eq!(
+        model.eap.as_ref().expect("802-1x section").ca,
+        CaMode::Stored
+    );
+    // A blob nmru cannot model is kept byte for byte.
+    assert_eq!(write(&raw, &model, &model), raw);
+}
+
+#[test]
+fn enterprise_round_trips_without_changes() {
+    let peap = peap_map();
+    let peap_model = profile::parse(&peap).settings;
+    assert_eq!(write(&peap, &peap_model, &peap_model), peap);
+
+    let ttls = eap_map(vec![
+        ("eap", string_array(&["ttls"])),
+        ("phase2-auth", owned_str("pap")),
+        ("identity", owned_str("probe-user")),
+        ("anonymous-identity", owned_str("anonymous@uni.example")),
+        ("domain-suffix-match", owned_str("uni.example")),
+    ]);
+    let ttls_model = profile::parse(&ttls).settings;
+    assert_eq!(
+        ttls_model.eap.as_ref().expect("802-1x section").method,
+        EapMethod::Ttls
+    );
+    assert_eq!(write(&ttls, &ttls_model, &ttls_model), ttls);
+
+    let unknown = eap_map(vec![
+        ("eap", string_array(&["tls"])),
+        ("identity", owned_str("probe-user")),
+    ]);
+    let unknown_model = profile::parse(&unknown).settings;
+    assert_eq!(
+        unknown_model.eap.as_ref().expect("802-1x section").method,
+        EapMethod::Other("tls".to_owned())
+    );
+    assert!(
+        !unknown_model
+            .eap
+            .as_ref()
+            .expect("802-1x section")
+            .is_editable()
+    );
+    assert_eq!(write(&unknown, &unknown_model, &unknown_model), unknown);
+
+    // Even a programmatic edit leaves an unsupported section untouched.
+    let mut edited = unknown_model.clone();
+    edited.eap.as_mut().expect("802-1x section").identity = "other".to_owned();
+    assert_eq!(write(&unknown, &unknown_model, &edited), unknown);
+}
+
+#[test]
+fn changing_identity_touches_only_identity() {
+    let raw = peap_map();
+    let model = profile::parse(&raw).settings;
+    let mut edited = model.clone();
+    edited.eap.as_mut().expect("802-1x section").identity = "new-user".to_owned();
+
+    let out = write(&raw, &model, &edited);
+
+    let mut expected = raw.clone();
+    expected
+        .get_mut("802-1x")
+        .expect("802-1x section")
+        .insert("identity".to_owned(), owned_str("new-user"));
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn switching_ca_mode_clears_the_other_keys() {
+    let raw = eap_map(vec![
+        ("eap", string_array(&["peap"])),
+        ("identity", owned_str("probe-user")),
+        ("ca-cert", bytes_value(b"file:///etc/ssl/uni.pem\0")),
+    ]);
+    let model = profile::parse(&raw).settings;
+
+    let mut none = model.clone();
+    none.eap.as_mut().expect("802-1x section").ca = CaMode::None;
+    let out = write(&raw, &model, &none);
+    assert!(!out["802-1x"].contains_key("ca-cert"));
+    assert!(!out["802-1x"].contains_key("system-ca-certs"));
+
+    let mut system = model.clone();
+    system.eap.as_mut().expect("802-1x section").ca = CaMode::System;
+    let out = write(&raw, &model, &system);
+    assert!(!out["802-1x"].contains_key("ca-cert"));
+    assert!(bool::try_from(out["802-1x"]["system-ca-certs"].try_clone().unwrap()).unwrap());
+}
+
+#[test]
+fn enterprise_validation_rejects_identity_phase2_and_bad_ca() {
+    let raw = peap_map();
+    let model = profile::parse(&raw).settings;
+
+    let mut broken = model.clone();
+    broken.eap.as_mut().expect("802-1x section").identity = "   ".to_owned();
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"802-1x.identity"));
+
+    let mut broken = model.clone();
+    broken.eap.as_mut().expect("802-1x section").phase2_auth = "pap".to_owned();
+    let errors = profile::validate(&model, &broken, None, None, None).unwrap_err();
+    assert!(fields(&errors).contains(&"802-1x.phase2-auth"));
+
+    let mut broken = model.clone();
+    broken.eap.as_mut().expect("802-1x section").ca = CaMode::File("ca.pem".to_owned());
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"802-1x.ca-cert"));
+
+    let mut broken = model.clone();
+    broken.eap.as_mut().expect("802-1x section").ca =
+        CaMode::File("/definitely/not/a/file.pem".to_owned());
+    assert!(fields(&validate(&broken).unwrap_err()).contains(&"802-1x.ca-cert"));
+
+    // An unknown phase 2 value that is left alone is not an error.
+    let mut unknown = model.clone();
+    unknown.eap.as_mut().expect("802-1x section").phase2_auth = "custom".to_owned();
+    let unknown_before = unknown.clone();
+    assert!(profile::validate(&unknown_before, &unknown, None, None, None).is_ok());
+}
+
+#[test]
+fn redacted_settings_hide_802_1x_secrets() {
+    let raw = eap_map(vec![
+        ("eap", string_array(&["peap"])),
+        ("identity", owned_str("probe-user")),
+        ("password", owned_str("probe-pass-123")),
+        ("private-key-password", owned_str("client-key-pass")),
+    ]);
+    let debug = format!("{:?}", RedactedSettings(&raw));
+
+    assert!(!debug.contains("probe-pass-123"));
+    assert!(!debug.contains("client-key-pass"));
+    assert!(debug.contains("***"));
+}
+
+fn eap_secret_map(password: Option<&str>, private_key_password: Option<&str>) -> RawSettings {
+    let mut entries = vec![("identity".to_owned(), owned_str("probe-user"))];
+    if let Some(password) = password {
+        entries.push(("password".to_owned(), owned_str(password)));
+    }
+    if let Some(private_key_password) = private_key_password {
+        entries.push((
+            "private-key-password".to_owned(),
+            owned_str(private_key_password),
+        ));
+    }
+    RawSettings::from([("802-1x".to_owned(), entries.into_iter().collect())])
+}
+
+#[test]
+fn updating_802_1x_carries_every_stored_secret() {
+    let mut map = eap_secret_map(None, None);
+    assert_eq!(profile::settings_with_secrets(&map), vec!["802-1x"]);
+    let current = eap_secret_map(Some("probe-pass-123"), Some("client-key-pass"));
+
+    profile::merge_current_secrets(&mut map, "802-1x", &current);
+
+    assert_eq!(text(&map["802-1x"]["password"]), "probe-pass-123");
+    assert_eq!(
+        text(&map["802-1x"]["private-key-password"]),
+        "client-key-pass"
+    );
+    assert_eq!(text(&map["802-1x"]["identity"]), "probe-user");
+}
+
+#[test]
+fn a_new_802_1x_password_wins_over_the_stored_one() {
+    let mut map = eap_secret_map(Some("new-pass"), None);
+    let current = eap_secret_map(Some("probe-pass-123"), Some("client-key-pass"));
+
+    profile::merge_current_secrets(&mut map, "802-1x", &current);
+
+    assert_eq!(text(&map["802-1x"]["password"]), "new-pass");
+    assert_eq!(
+        text(&map["802-1x"]["private-key-password"]),
+        "client-key-pass"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1587,6 +1883,44 @@ async fn fake_backend_receives_the_map_produced_by_edit_to_map() {
         vec!["9.9.9.9".to_owned()]
     );
     assert!(!recorded["ipv4"].contains_key("dns"));
+}
+
+#[tokio::test]
+async fn fake_backend_receives_the_merged_802_1x_password() {
+    let raw = peap_map();
+    let model = profile::parse(&raw).settings;
+    let mut edited = model.clone();
+    edited.eap.as_mut().expect("802-1x section").identity = "new-user".to_owned();
+    let valid =
+        profile::validate(&model, &edited, None, None, None).expect("edited model is valid");
+    let mut map = profile::edit_to_map(&raw, &model, &valid);
+    assert!(!map["802-1x"].contains_key("password"));
+
+    let current = eap_secret_map(Some("probe-pass-123"), Some("client-key-pass"));
+    for setting in profile::settings_with_secrets(&map) {
+        profile::merge_current_secrets(&mut map, setting, &current);
+    }
+    assert_eq!(text(&map["802-1x"]["password"]), "probe-pass-123");
+
+    let backend = RecordingBackend {
+        recorded: Mutex::new(None),
+    };
+    backend
+        .update_profile(model.connection.uuid, map)
+        .await
+        .expect("update");
+    let recorded = backend
+        .recorded
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("recorded map");
+    assert_eq!(text(&recorded["802-1x"]["password"]), "probe-pass-123");
+    assert_eq!(
+        text(&recorded["802-1x"]["private-key-password"]),
+        "client-key-pass"
+    );
+    assert_eq!(text(&recorded["802-1x"]["identity"]), "new-user");
 }
 
 // ---------------------------------------------------------------------------

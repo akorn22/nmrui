@@ -21,11 +21,11 @@ use uuid::Uuid;
 
 use crate::action::{Secret, WalletChange};
 use crate::nm::profile::{
-    self, Band, IpAddress, IpMethod, IpNet, IpRoute, IpSettings, MacSetting, NewProfileKind,
-    OpenVpnConnectionType, OpenVpnDev, OpenVpnRemoteCertTls, OpenVpnSecretsEdit, OpenVpnTaDir,
-    ProfileSettings, PskChange, PskFlags, PskStorage, RawSettings, RedactedSettings, SecurityEdit,
-    SecurityMode, ValidProfile, WireguardKey, WireguardPeer, WireguardPrivateKey,
-    WireguardSecretsEdit,
+    self, Band, CaMode, EapMethod, EapSettings, IpAddress, IpMethod, IpNet, IpRoute, IpSettings,
+    MacSetting, NewProfileKind, OpenVpnConnectionType, OpenVpnDev, OpenVpnRemoteCertTls,
+    OpenVpnSecretsEdit, OpenVpnTaDir, ProfileSettings, PskChange, PskFlags, PskStorage,
+    RawSettings, RedactedSettings, SecurityEdit, SecurityMode, ValidProfile, WireguardKey,
+    WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
 };
 use crate::nm::wgquick::WgImport;
 use crate::state::connect::SecretInput;
@@ -42,6 +42,7 @@ pub enum Section {
     OpenVpn,
     Wifi,
     Security,
+    Eap,
     Ethernet,
     Wireguard,
     /// One WireGuard peer, numbered from zero.
@@ -58,6 +59,7 @@ impl Section {
             Self::OpenVpn => "OpenVPN".to_owned(),
             Self::Wifi => "Wi-Fi".to_owned(),
             Self::Security => "Security".to_owned(),
+            Self::Eap => "802.1X".to_owned(),
             Self::Ethernet => "Ethernet".to_owned(),
             Self::Wireguard => "WireGuard".to_owned(),
             Self::Peer(index) => format!("Peer {}", index + 1),
@@ -137,6 +139,18 @@ pub enum FieldKey {
     SecurityKeyMgmt,
     SecurityPassword,
     SecurityStorage,
+    SecurityEapMethod,
+    SecurityPhase2,
+    SecurityIdentity,
+    SecurityAnonymousIdentity,
+    SecurityCa,
+    SecurityCaFile,
+    SecurityDomainSuffixMatch,
+    SecurityNoCaWarning,
+    SecurityEapStorage,
+    SecurityEapStorageNote,
+    SecurityEapNote,
+    SecurityEapPassword,
     EthernetMtu,
     EthernetMac,
     WireguardPrivateKey,
@@ -201,6 +215,18 @@ impl FieldKey {
             Self::SecurityKeyMgmt => "802-11-wireless-security.key-mgmt".to_owned(),
             Self::SecurityPassword => "802-11-wireless-security.psk".to_owned(),
             Self::SecurityStorage => "802-11-wireless-security.psk-flags".to_owned(),
+            Self::SecurityEapMethod => "802-1x.eap".to_owned(),
+            Self::SecurityPhase2 => "802-1x.phase2-auth".to_owned(),
+            Self::SecurityIdentity => "802-1x.identity".to_owned(),
+            Self::SecurityAnonymousIdentity => "802-1x.anonymous-identity".to_owned(),
+            Self::SecurityCa => "802-1x.ca-cert".to_owned(),
+            Self::SecurityCaFile => "802-1x.ca-cert".to_owned(),
+            Self::SecurityDomainSuffixMatch => "802-1x.domain-suffix-match".to_owned(),
+            Self::SecurityNoCaWarning => "802-1x.ca-warning".to_owned(),
+            Self::SecurityEapStorage => "802-1x.password-flags".to_owned(),
+            Self::SecurityEapStorageNote => "802-1x.password-flags-note".to_owned(),
+            Self::SecurityEapNote => "802-1x.note".to_owned(),
+            Self::SecurityEapPassword => "802-1x.password".to_owned(),
             Self::EthernetMtu => "802-3-ethernet.mtu".to_owned(),
             Self::EthernetMac => "802-3-ethernet.assigned-mac-address".to_owned(),
             Self::WireguardPrivateKey => "wireguard.private-key".to_owned(),
@@ -270,6 +296,13 @@ impl FieldKey {
             "802-11-wireless-security.key-mgmt" => Self::SecurityKeyMgmt,
             "802-11-wireless-security.psk" => Self::SecurityPassword,
             "802-11-wireless-security.psk-flags" => Self::SecurityStorage,
+            "802-1x.eap" => Self::SecurityEapMethod,
+            "802-1x.phase2-auth" => Self::SecurityPhase2,
+            "802-1x.identity" => Self::SecurityIdentity,
+            "802-1x.anonymous-identity" => Self::SecurityAnonymousIdentity,
+            "802-1x.domain-suffix-match" => Self::SecurityDomainSuffixMatch,
+            "802-1x.ca-cert" => Self::SecurityCaFile,
+            "802-1x.password" => Self::SecurityEapPassword,
             "802-3-ethernet.mtu" => Self::EthernetMtu,
             "802-3-ethernet.assigned-mac-address" => Self::EthernetMac,
             "wireguard.private-key" => Self::WireguardPrivateKey,
@@ -874,7 +907,7 @@ impl Form<Navigate> {
 
         if settings.wireless.is_some() {
             let security = settings.security.as_ref();
-            if is_read_only_security(security) {
+            if is_read_only_security(security, settings.eap.as_ref()) {
                 fields.push(Field::read_only(
                     FieldKey::SecurityKeyMgmt,
                     "Key management",
@@ -883,15 +916,30 @@ impl Form<Navigate> {
                         .and_then(|security| security.key_mgmt.as_ref())
                         .map_or_else(|| "none".to_owned(), key_mgmt_label),
                 ));
+                let storage =
+                    security.map_or(PskStorage::System, |security| security.psk_flags.storage);
                 fields.push(Field::read_only(
                     FieldKey::SecurityStorage,
                     "Password storage",
                     Section::Security,
-                    storage_label(
-                        security.map_or(PskStorage::System, |security| security.psk_flags.storage),
-                    )
-                    .to_owned(),
+                    storage_label(storage).to_owned(),
                 ));
+                if matches!(
+                    security.and_then(|security| security.key_mgmt.as_ref()),
+                    Some(profile::KeyMgmt::WpaEap)
+                ) {
+                    fields.push(Field::read_only(
+                        FieldKey::SecurityEapNote,
+                        "EAP",
+                        Section::Eap,
+                        "method is not editable; the 802-1x section is kept unchanged".to_owned(),
+                    ));
+                    let start = fields.len();
+                    push_eap_fields(&mut fields, settings.eap.as_ref(), false);
+                    for field in &mut fields[start..] {
+                        field.make_read_only();
+                    }
+                }
             } else {
                 let mode = security_mode_of(security);
                 let storage =
@@ -917,6 +965,7 @@ impl Form<Navigate> {
                     storages,
                     selected,
                 ));
+                push_eap_fields(&mut fields, settings.eap.as_ref(), true);
             }
         }
 
@@ -1118,6 +1167,7 @@ impl Form<Navigate> {
 
     /// Flip a toggle or advance a choice.
     pub fn toggle(&mut self) {
+        let key = self.current().map(Field::key);
         let Some(field) = self.fields.get_mut(self.cursor) else {
             return;
         };
@@ -1126,14 +1176,54 @@ impl Form<Navigate> {
             FieldValue::Choice(_) => field.choice_next(1),
             _ => {}
         }
+        if key == Some(FieldKey::SecurityEapMethod) {
+            self.refresh_eap_choices();
+        }
     }
 
     /// Cycle the choice under the cursor.
     pub fn cycle(&mut self, delta: i32) {
+        let key = self.current().map(Field::key);
         let Some(field) = self.fields.get_mut(self.cursor) else {
             return;
         };
         field.choice_next(delta);
+        if key == Some(FieldKey::SecurityEapMethod) {
+            self.refresh_eap_choices();
+        }
+    }
+
+    /// Rebuild the Phase 2 choices after the EAP method changed.
+    fn refresh_eap_choices(&mut self) {
+        let Some(method) = self
+            .fields
+            .iter()
+            .find(|field| field.key == FieldKey::SecurityEapMethod)
+            .and_then(Field::choice_value)
+            .map(eap_method_from_key)
+        else {
+            return;
+        };
+        let Some(index) = self
+            .fields
+            .iter()
+            .position(|field| field.key == FieldKey::SecurityPhase2)
+        else {
+            return;
+        };
+        let current = self.fields[index]
+            .choice_value()
+            .filter(|value| method.accepts_phase2(value))
+            .map(str::to_owned)
+            .unwrap_or_else(|| method.default_phase2().to_owned());
+        let (choices, selected) = phase2_choices(&method, &current);
+        self.fields[index] = Field::choice(
+            FieldKey::SecurityPhase2,
+            "Phase 2",
+            Section::Eap,
+            choices,
+            selected,
+        );
     }
 
     /// Change a text field's value directly (used by tests and focused edits).
@@ -1165,6 +1255,9 @@ impl Form<Navigate> {
             if index < len {
                 field.value = FieldValue::Choice(index);
             }
+        }
+        if key == FieldKey::SecurityEapMethod {
+            self.refresh_eap_choices();
         }
     }
 
@@ -1198,24 +1291,74 @@ impl Form<Navigate> {
     #[must_use]
     pub fn security_edit(&self) -> Option<SecurityEdit> {
         let mode = self.security_mode()?;
-        let storage = self
-            .choice_value(FieldKey::SecurityStorage)
-            .map(storage_from_key)
-            .unwrap_or(PskStorage::System);
-        // An open or "ask every time" profile keeps no password, even if one
-        // was typed before the choice changed.
-        let new_psk = if mode == SecurityMode::Open || storage == PskStorage::AskEveryTime {
+        let storage = if mode == SecurityMode::Enterprise {
+            PskStorage::System
+        } else {
+            self.choice_value(FieldKey::SecurityStorage)
+                .map(storage_from_key)
+                .unwrap_or(PskStorage::System)
+        };
+        // An open, enterprise or "ask every time" profile keeps no PSK, even
+        // if one was typed before the choice changed.
+        let new_psk = if matches!(mode, SecurityMode::Open | SecurityMode::Enterprise)
+            || storage == PskStorage::AskEveryTime
+        {
             None
         } else {
             self.field(FieldKey::SecurityPassword)
                 .and_then(Field::secret_value)
                 .cloned()
         };
+        // Agent-owned 802.1X passwords are part 2; the storage row then says
+        // so and the password field is hidden.
+        let new_eap_password = if mode == SecurityMode::Enterprise
+            && self.field(FieldKey::SecurityEapStorageNote).is_none()
+        {
+            self.field(FieldKey::SecurityEapPassword)
+                .and_then(Field::secret_value)
+                .cloned()
+        } else {
+            None
+        };
         Some(SecurityEdit {
             mode,
             storage,
             new_psk,
+            new_eap_password,
         })
+    }
+
+    /// Build the 802.1X model from the form, keeping read-only values.
+    fn eap_settings(&self, before: Option<&EapSettings>) -> EapSettings {
+        let mut eap = before.cloned().unwrap_or_default();
+        if let Some(value) = self.choice_value(FieldKey::SecurityEapMethod) {
+            eap.method = eap_method_from_key(value);
+        }
+        if let Some(value) = self.choice_value(FieldKey::SecurityPhase2) {
+            eap.phase2_auth = value.to_owned();
+        }
+        if let Some(text) = self.text(FieldKey::SecurityIdentity) {
+            eap.identity = text.to_owned();
+        }
+        if let Some(text) = self.text(FieldKey::SecurityAnonymousIdentity) {
+            eap.anonymous_identity = non_empty(text);
+        }
+        if let Some(text) = self.text(FieldKey::SecurityDomainSuffixMatch) {
+            eap.domain_suffix_match = non_empty(text);
+        }
+        if let Some(value) = self.choice_value(FieldKey::SecurityCa) {
+            eap.ca = if value == "file" {
+                CaMode::File(
+                    self.text(FieldKey::SecurityCaFile)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned(),
+                )
+            } else {
+                ca_from_key(value)
+            };
+        }
+        eap
     }
 
     /// Whether this form edits a WireGuard profile.
@@ -1458,6 +1601,11 @@ impl Form<Navigate> {
 
         if let Some(security) = self.security_edit() {
             after.security = security.apply(before.security.as_ref());
+            if security.mode == SecurityMode::Enterprise {
+                after.eap = Some(self.eap_settings(before.eap.as_ref()));
+            } else {
+                after.eap = None;
+            }
         }
 
         if let Some(before_ethernet) = &before.ethernet {
@@ -1713,7 +1861,8 @@ impl Form<Navigate> {
         }
     }
 
-    fn field(&self, key: FieldKey) -> Option<&Field> {
+    #[must_use]
+    pub fn field(&self, key: FieldKey) -> Option<&Field> {
         self.fields.iter().find(|field| field.key == key)
     }
 
@@ -1813,17 +1962,55 @@ impl<S> Form<S> {
             .map(security_mode_from_key)
     }
 
+    /// The CA mode currently selected, if the CA row is editable.
+    fn eap_ca_mode(&self) -> Option<CaMode> {
+        let field = self
+            .fields
+            .iter()
+            .find(|field| field.key == FieldKey::SecurityCa)?;
+        if let Some(value) = field.choice_value() {
+            Some(ca_from_key(value))
+        } else if field.is_read_only() {
+            Some(CaMode::Stored)
+        } else {
+            None
+        }
+    }
+
     /// Whether `index` is hidden by the selected security or OpenVPN type.
-    fn is_hidden(&self, index: usize) -> bool {
+    #[must_use]
+    pub fn is_hidden(&self, index: usize) -> bool {
         let Some(field) = self.fields.get(index) else {
             return false;
         };
-        if matches!(
-            field.key,
-            FieldKey::SecurityPassword | FieldKey::SecurityStorage
-        ) && self.security_mode() == Some(SecurityMode::Open)
-        {
-            return true;
+        if let Some(mode) = self.security_mode() {
+            match field.key {
+                FieldKey::SecurityPassword | FieldKey::SecurityStorage => {
+                    if !matches!(mode, SecurityMode::Wpa2 | SecurityMode::Wpa3) {
+                        return true;
+                    }
+                }
+                _ if field.section() == Section::Eap && mode != SecurityMode::Enterprise => {
+                    return true;
+                }
+                _ => {}
+            }
+            if mode == SecurityMode::Enterprise {
+                let ca = self.eap_ca_mode();
+                match field.key {
+                    FieldKey::SecurityCaFile => {
+                        return !matches!(ca, Some(CaMode::File(_)));
+                    }
+                    FieldKey::SecurityNoCaWarning => return ca != Some(CaMode::None),
+                    FieldKey::SecurityEapPassword => {
+                        return self
+                            .fields
+                            .iter()
+                            .any(|field| field.key == FieldKey::SecurityEapStorageNote);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         let Some(connection_type) = self
@@ -2018,6 +2205,13 @@ impl FormState {
     pub fn set_choice(&mut self, key: FieldKey, index: usize) {
         if let Self::Navigate(form) = self {
             form.set_choice(key, index);
+        }
+    }
+
+    /// Select a choice and make it the form's initial value too.
+    pub fn set_choice_initial(&mut self, key: FieldKey, index: usize) {
+        if let Self::Navigate(form) = self {
+            form.set_choice_initial(key, index);
         }
     }
 
@@ -2375,6 +2569,20 @@ impl ProfileEditor<New> {
             close_armed: false,
             remove_armed: None,
         }
+    }
+
+    /// Start the Wi-Fi create form for an unsaved 802.1X network.
+    ///
+    /// The SSID is prefilled, the security mode is 802.1X and the cursor
+    /// starts on Identity, the first value a user has to supply.
+    #[must_use]
+    pub fn new_profile_enterprise(ssid: &str, return_to: Browse) -> Self {
+        let mut editor = Self::new_profile(NewProfileKind::Wifi, return_to);
+        editor.form.set_text(FieldKey::WifiSsid, ssid);
+        editor.form.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+        editor.form.set_choice_initial(FieldKey::SecurityKeyMgmt, 3);
+        editor.form.set_cursor(FieldKey::SecurityIdentity);
+        editor
     }
 
     #[must_use]
@@ -3068,6 +3276,7 @@ fn key_mgmt_label(key_mgmt: &profile::KeyMgmt) -> String {
         profile::KeyMgmt::None => "none".to_owned(),
         profile::KeyMgmt::WpaPsk => "wpa-psk".to_owned(),
         profile::KeyMgmt::Sae => "sae".to_owned(),
+        profile::KeyMgmt::WpaEap => "wpa-eap".to_owned(),
         profile::KeyMgmt::Other(value) => value.clone(),
     }
 }
@@ -3081,12 +3290,17 @@ fn storage_label(storage: PskStorage) -> &'static str {
 }
 
 /// Whether the profile's security section must stay read-only (`key-mgmt` is
-/// something the editor does not model, e.g. WEP or enterprise).
-fn is_read_only_security(security: Option<&profile::WirelessSecurity>) -> bool {
-    matches!(
-        security.and_then(|security| security.key_mgmt.as_ref()),
-        Some(profile::KeyMgmt::Other(_))
-    )
+/// something the editor does not model, e.g. WEP, or an unparsable 802.1X
+/// method).
+fn is_read_only_security(
+    security: Option<&profile::WirelessSecurity>,
+    eap: Option<&EapSettings>,
+) -> bool {
+    match security.and_then(|security| security.key_mgmt.as_ref()) {
+        Some(profile::KeyMgmt::Other(_)) => true,
+        Some(profile::KeyMgmt::WpaEap) => !eap.is_some_and(EapSettings::is_editable),
+        _ => false,
+    }
 }
 
 /// The mode a profile's security section represents.
@@ -3094,6 +3308,7 @@ fn security_mode_of(security: Option<&profile::WirelessSecurity>) -> SecurityMod
     match security.and_then(|security| security.key_mgmt.as_ref()) {
         Some(profile::KeyMgmt::WpaPsk) => SecurityMode::Wpa2,
         Some(profile::KeyMgmt::Sae) => SecurityMode::Wpa3,
+        Some(profile::KeyMgmt::WpaEap) => SecurityMode::Enterprise,
         _ => SecurityMode::Open,
     }
 }
@@ -3103,12 +3318,205 @@ fn security_mode_choices(current: SecurityMode) -> (Vec<Choice>, usize) {
         Choice::new("Open", SecurityMode::Open.as_key()),
         Choice::new("WPA2", SecurityMode::Wpa2.as_key()),
         Choice::new("WPA3", SecurityMode::Wpa3.as_key()),
+        Choice::new("802.1X", SecurityMode::Enterprise.as_key()),
     ];
     let selected = choices
         .iter()
         .position(|choice| choice.value == current.as_key())
         .unwrap_or(0);
     (choices, selected)
+}
+
+/// Append the editable 802.1X rows.  They are hidden unless the security mode
+/// is Enterprise, except in the read-only path where they are converted
+/// afterwards.
+fn push_eap_fields(fields: &mut Vec<Field>, eap: Option<&EapSettings>, editable: bool) {
+    let default = EapSettings::default();
+    let eap = eap.unwrap_or(&default);
+    if !editable && !matches!(eap.method, EapMethod::Peap | EapMethod::Ttls) {
+        fields.push(Field::read_only(
+            FieldKey::SecurityEapMethod,
+            "EAP method",
+            Section::Eap,
+            eap.method.label().to_owned(),
+        ));
+    } else {
+        let (methods, selected) = eap_method_choices(&eap.method);
+        fields.push(Field::choice(
+            FieldKey::SecurityEapMethod,
+            "EAP method",
+            Section::Eap,
+            methods,
+            selected,
+        ));
+    }
+    if eap.phase2_auth.is_empty() {
+        let (choices, selected) = phase2_choices(&eap.method, eap.method.default_phase2());
+        fields.push(Field::choice(
+            FieldKey::SecurityPhase2,
+            "Phase 2",
+            Section::Eap,
+            choices,
+            selected,
+        ));
+    } else if eap.method.accepts_phase2(&eap.phase2_auth) {
+        let (choices, selected) = phase2_choices(&eap.method, &eap.phase2_auth);
+        fields.push(Field::choice(
+            FieldKey::SecurityPhase2,
+            "Phase 2",
+            Section::Eap,
+            choices,
+            selected,
+        ));
+    } else {
+        fields.push(Field::read_only(
+            FieldKey::SecurityPhase2,
+            "Phase 2",
+            Section::Eap,
+            eap.phase2_auth.clone(),
+        ));
+    }
+    fields.push(Field::text(
+        FieldKey::SecurityIdentity,
+        "Identity",
+        Section::Eap,
+        eap.identity.clone(),
+    ));
+    fields.push(Field::text(
+        FieldKey::SecurityAnonymousIdentity,
+        "Anonymous identity",
+        Section::Eap,
+        eap.anonymous_identity.clone().unwrap_or_default(),
+    ));
+    fields.push(Field::text(
+        FieldKey::SecurityDomainSuffixMatch,
+        "Domain suffix (recommended)",
+        Section::Eap,
+        eap.domain_suffix_match.clone().unwrap_or_default(),
+    ));
+    if matches!(eap.ca, CaMode::Stored) {
+        fields.push(Field::read_only(
+            FieldKey::SecurityCa,
+            "CA",
+            Section::Eap,
+            "certificate stored in the profile".to_owned(),
+        ));
+    } else {
+        let (choices, selected) = ca_choices(&eap.ca);
+        fields.push(Field::choice(
+            FieldKey::SecurityCa,
+            "CA",
+            Section::Eap,
+            choices,
+            selected,
+        ));
+    }
+    fields.push(Field::text(
+        FieldKey::SecurityCaFile,
+        "CA file",
+        Section::Eap,
+        match &eap.ca {
+            CaMode::File(path) => path.clone(),
+            _ => String::new(),
+        },
+    ));
+    fields.push(Field::read_only(
+        FieldKey::SecurityNoCaWarning,
+        "CA check",
+        Section::Eap,
+        "no CA: the server is not verified".to_owned(),
+    ));
+    fields.push(Field::read_only(
+        FieldKey::SecurityEapStorage,
+        "Password storage",
+        Section::Eap,
+        storage_label(eap.password_flags.storage).to_owned(),
+    ));
+    if eap.password_flags.storage != PskStorage::System {
+        fields.push(Field::read_only(
+            FieldKey::SecurityEapStorageNote,
+            "Note",
+            Section::Eap,
+            "agent-owned: editing needs the next version".to_owned(),
+        ));
+    }
+    if editable {
+        fields.push(Field::secret(
+            FieldKey::SecurityEapPassword,
+            "Password",
+            Section::Eap,
+        ));
+    }
+}
+
+fn eap_method_choices(current: &EapMethod) -> (Vec<Choice>, usize) {
+    let choices = vec![
+        Choice::new(EapMethod::Peap.label(), "peap"),
+        Choice::new(EapMethod::Ttls.label(), "ttls"),
+    ];
+    let key = current.as_str().unwrap_or("peap");
+    let selected = choices
+        .iter()
+        .position(|choice| choice.value == key)
+        .unwrap_or(0);
+    (choices, selected)
+}
+
+fn eap_method_from_key(value: &str) -> EapMethod {
+    EapMethod::parse(value)
+}
+
+fn phase2_choices(method: &EapMethod, current: &str) -> (Vec<Choice>, usize) {
+    let choices: Vec<Choice> = method
+        .phase2_methods()
+        .iter()
+        .map(|value| Choice::new(phase2_label(value), *value))
+        .collect();
+    let selected = choices
+        .iter()
+        .position(|choice| choice.value == current)
+        .unwrap_or(0);
+    (choices, selected)
+}
+
+fn phase2_label(value: &str) -> String {
+    match value {
+        "mschapv2" => "MSCHAPv2".to_owned(),
+        "mschap" => "MSCHAP".to_owned(),
+        "gtc" => "GTC".to_owned(),
+        "md5" => "MD5".to_owned(),
+        "pap" => "PAP".to_owned(),
+        "chap" => "CHAP".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn ca_choices(current: &CaMode) -> (Vec<Choice>, usize) {
+    let choices = vec![
+        Choice::new("None (do not verify)", "none"),
+        Choice::new("System CA store", "system"),
+        Choice::new("File", "file"),
+    ];
+    let key = match current {
+        CaMode::None => "none",
+        CaMode::System => "system",
+        CaMode::File(_) => "file",
+        CaMode::Stored => "stored",
+    };
+    let selected = choices
+        .iter()
+        .position(|choice| choice.value == key)
+        .unwrap_or(0);
+    (choices, selected)
+}
+
+fn ca_from_key(value: &str) -> CaMode {
+    match value {
+        "system" => CaMode::System,
+        // The file path is filled in from the next field.
+        "file" => CaMode::File(String::new()),
+        _ => CaMode::None,
+    }
 }
 
 fn security_mode_from_key(value: &str) -> SecurityMode {

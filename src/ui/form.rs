@@ -47,7 +47,9 @@ pub fn draw<S: EditorStyle>(frame: &mut Frame, ui: &Ui, area: Rect, editor: &Pro
     let label_width = form
         .fields()
         .iter()
-        .map(|field| UnicodeWidthStr::width(field.label()))
+        .enumerate()
+        .filter(|(index, _)| !form.is_hidden(*index))
+        .map(|(_, field)| UnicodeWidthStr::width(field.label()))
         .max()
         .unwrap_or(0);
 

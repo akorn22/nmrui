@@ -115,6 +115,7 @@ fn is_secret_key(section: &str, key: &str) -> bool {
         (section, key),
         (WIREGUARD, "private-key" | "preshared-key")
             | (WIRELESS_SECURITY, "psk")
+            | (EAP_1X, "password" | "private-key-password")
             | (VPN, "secrets")
     )
 }
@@ -124,6 +125,7 @@ const WIRELESS: &str = "802-11-wireless";
 const WIRELESS_SECURITY: &str = "802-11-wireless-security";
 /// The `802-11-wireless.security` key that points at the security setting.
 const WIRELESS_SECURITY_REF: &str = "security";
+const EAP_1X: &str = "802-1x";
 const ETHERNET: &str = "802-3-ethernet";
 const WIREGUARD: &str = "wireguard";
 /// The `vpn` section; only the OpenVPN plugin's `data` is modelled.
@@ -253,6 +255,7 @@ pub struct ProfileSettings {
     pub connection: ConnectionSettings,
     pub wireless: Option<WirelessSettings>,
     pub security: Option<WirelessSecurity>,
+    pub eap: Option<EapSettings>,
     pub ethernet: Option<EthernetSettings>,
     pub wireguard: Option<WireguardSettings>,
     /// The `vpn` section, only for the NetworkManager-openvpn plugin.
@@ -396,12 +399,140 @@ pub struct WirelessSecurity {
     pub psk_flags: PskFlags,
 }
 
+/// The `802-1x` section of an enterprise Wi-Fi profile (secrets excluded).
+///
+/// Only PEAP and TTLS are editable in this version.  Any other `eap` value, a
+/// list, or a missing value is kept as [`EapMethod::Other`] and the whole
+/// section stays read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EapSettings {
+    /// `eap`; the outer EAP method.
+    pub method: EapMethod,
+    /// `phase2-auth`; an inner authentication method.
+    pub phase2_auth: String,
+    /// `identity`; the user name.
+    pub identity: String,
+    /// `anonymous-identity`; the outer identity, if any.
+    pub anonymous_identity: Option<String>,
+    /// `domain-suffix-match`; the expected server-certificate domain.
+    pub domain_suffix_match: Option<String>,
+    /// `ca-cert` / `system-ca-certs` and the server-certificate check.
+    pub ca: CaMode,
+    /// `password-flags`; where NetworkManager keeps the password.
+    pub password_flags: PskFlags,
+}
+
+impl EapSettings {
+    /// Whether this profile's method can be edited.
+    #[must_use]
+    pub fn is_editable(&self) -> bool {
+        matches!(self.method, EapMethod::Peap | EapMethod::Ttls)
+    }
+}
+
+impl Default for EapSettings {
+    fn default() -> Self {
+        Self {
+            method: EapMethod::Peap,
+            phase2_auth: EapMethod::Peap.default_phase2().to_owned(),
+            identity: String::new(),
+            anonymous_identity: None,
+            domain_suffix_match: None,
+            ca: CaMode::None,
+            password_flags: PskFlags::default(),
+        }
+    }
+}
+
+/// The outer EAP method of an enterprise profile.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum EapMethod {
+    #[default]
+    Peap,
+    Ttls,
+    /// Any other `eap` value, a list of values, or a missing value.
+    Other(String),
+}
+
+impl EapMethod {
+    /// The method's `eap` string; `None` for an unsupported value.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Peap => Some("peap"),
+            Self::Ttls => Some("ttls"),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// Short user-facing label.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Peap => "PEAP",
+            Self::Ttls => "TTLS",
+            Self::Other(value) if value.is_empty() => "(missing)",
+            Self::Other(value) => value,
+        }
+    }
+
+    /// The inner methods NetworkManager accepts for this outer method.
+    #[must_use]
+    pub fn phase2_methods(&self) -> &'static [&'static str] {
+        match self {
+            Self::Peap => &["mschapv2", "mschap", "gtc", "md5"],
+            Self::Ttls => &["pap", "chap", "mschapv2", "mschap"],
+            Self::Other(_) => &[],
+        }
+    }
+
+    /// The inner method used when the profile does not name one.
+    #[must_use]
+    pub fn default_phase2(&self) -> &'static str {
+        match self {
+            Self::Ttls => "pap",
+            _ => "mschapv2",
+        }
+    }
+
+    /// Parse an `eap` value.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "peap" => Self::Peap,
+            "ttls" => Self::Ttls,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// Whether `phase2_auth` is valid for this method.
+    #[must_use]
+    pub fn accepts_phase2(&self, phase2_auth: &str) -> bool {
+        self.phase2_methods().contains(&phase2_auth)
+    }
+}
+
+/// How the server certificate is verified.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CaMode {
+    /// No `ca-cert` and `system-ca-certs` false: the server is not verified.
+    #[default]
+    None,
+    /// `system-ca-certs` true: use NetworkManager's system CA store.
+    System,
+    /// `ca-cert` holds `file://<path>`.
+    File(String),
+    /// Any other `ca-cert` value, for example a `data:` blob; read-only.
+    Stored,
+}
+
 /// The `802-11-wireless-security.key-mgmt` setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyMgmt {
     None,
     WpaPsk,
     Sae,
+    WpaEap,
     /// Any other key-management mode, passed through unchanged.
     Other(String),
 }
@@ -412,6 +543,7 @@ impl KeyMgmt {
             "none" => Self::None,
             "wpa-psk" => Self::WpaPsk,
             "sae" => Self::Sae,
+            "wpa-eap" => Self::WpaEap,
             other => Self::Other(other.to_owned()),
         }
     }
@@ -421,6 +553,7 @@ impl KeyMgmt {
             Self::None => "none",
             Self::WpaPsk => "wpa-psk",
             Self::Sae => "sae",
+            Self::WpaEap => "wpa-eap",
             Self::Other(value) => value,
         }
     }
@@ -508,6 +641,7 @@ pub enum SecurityMode {
     Open,
     Wpa2,
     Wpa3,
+    Enterprise,
 }
 
 impl SecurityMode {
@@ -519,6 +653,7 @@ impl SecurityMode {
             Self::Open => None,
             Self::Wpa2 => Some(KeyMgmt::WpaPsk),
             Self::Wpa3 => Some(KeyMgmt::Sae),
+            Self::Enterprise => Some(KeyMgmt::WpaEap),
         }
     }
 
@@ -529,6 +664,7 @@ impl SecurityMode {
             Self::Open => "open",
             Self::Wpa2 => "WPA2",
             Self::Wpa3 => "WPA3",
+            Self::Enterprise => "802.1X",
         }
     }
 
@@ -539,6 +675,7 @@ impl SecurityMode {
             Self::Open => "open",
             Self::Wpa2 => "wpa-psk",
             Self::Wpa3 => "sae",
+            Self::Enterprise => "wpa-eap",
         }
     }
 
@@ -549,6 +686,7 @@ impl SecurityMode {
             "open" => Some(Self::Open),
             "wpa-psk" => Some(Self::Wpa2),
             "sae" => Some(Self::Wpa3),
+            "wpa-eap" => Some(Self::Enterprise),
             _ => None,
         }
     }
@@ -563,8 +701,11 @@ impl SecurityMode {
 pub struct SecurityEdit {
     pub mode: SecurityMode,
     pub storage: PskStorage,
-    /// A password typed in the editor; `None` means "keep the stored one".
+    /// A PSK typed in the editor; `None` means "keep the stored one".
     pub new_psk: Option<Secret>,
+    /// An 802.1X password typed in the editor; `None` means "keep the stored
+    /// one".
+    pub new_eap_password: Option<Secret>,
 }
 
 impl SecurityEdit {
@@ -575,13 +716,15 @@ impl SecurityEdit {
     pub fn apply(&self, before: Option<&WirelessSecurity>) -> Option<WirelessSecurity> {
         match self.mode {
             SecurityMode::Open => None,
-            SecurityMode::Wpa2 | SecurityMode::Wpa3 => Some(WirelessSecurity {
-                key_mgmt: self.mode.key_mgmt(),
-                psk_flags: PskFlags {
-                    storage: self.storage,
-                    extra: before.map_or(0, |security| security.psk_flags.extra),
-                },
-            }),
+            SecurityMode::Wpa2 | SecurityMode::Wpa3 | SecurityMode::Enterprise => {
+                Some(WirelessSecurity {
+                    key_mgmt: self.mode.key_mgmt(),
+                    psk_flags: PskFlags {
+                        storage: self.storage,
+                        extra: before.map_or(0, |security| security.psk_flags.extra),
+                    },
+                })
+            }
         }
     }
 }
@@ -1146,6 +1289,9 @@ pub fn parse(raw: &RawSettings) -> ParsedProfile {
     let security = raw
         .get(WIRELESS_SECURITY)
         .map(|section| parse_security(section, &mut warnings));
+    let eap = raw
+        .get(EAP_1X)
+        .map(|section| parse_eap(section, &mut warnings));
     let ethernet = raw
         .get(ETHERNET)
         .map(|section| parse_ethernet(section, &mut warnings));
@@ -1162,6 +1308,7 @@ pub fn parse(raw: &RawSettings) -> ParsedProfile {
             connection,
             wireless,
             security,
+            eap,
             ethernet,
             wireguard,
             vpn,
@@ -1228,6 +1375,64 @@ fn parse_security(
     WirelessSecurity {
         key_mgmt,
         psk_flags,
+    }
+}
+
+fn parse_eap(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> EapSettings {
+    let method = match take::<Vec<String>>(section, EAP_1X, "eap", warnings).as_deref() {
+        Some([value]) => EapMethod::parse(value),
+        Some(values) => EapMethod::Other(values.join(", ")),
+        None => EapMethod::Other(String::new()),
+    };
+    let phase2_auth = take::<String>(section, EAP_1X, "phase2-auth", warnings)
+        .unwrap_or_else(|| method.default_phase2().to_owned());
+    let identity = take::<String>(section, EAP_1X, "identity", warnings).unwrap_or_default();
+    let anonymous_identity = take::<String>(section, EAP_1X, "anonymous-identity", warnings)
+        .filter(|value| !value.is_empty());
+    let domain_suffix_match = take::<String>(section, EAP_1X, "domain-suffix-match", warnings)
+        .filter(|value| !value.is_empty());
+    let password_flags = take::<u32>(section, EAP_1X, "password-flags", warnings)
+        .map(PskFlags::from_bits)
+        .unwrap_or_default();
+    let system_ca_certs =
+        take::<bool>(section, EAP_1X, "system-ca-certs", warnings).unwrap_or(false);
+    let ca = if system_ca_certs {
+        CaMode::System
+    } else {
+        take::<Vec<u8>>(section, EAP_1X, "ca-cert", warnings)
+            .map(|bytes| parse_ca(&bytes))
+            .unwrap_or_default()
+    };
+    EapSettings {
+        method,
+        phase2_auth,
+        identity,
+        anonymous_identity,
+        domain_suffix_match,
+        ca,
+        password_flags,
+    }
+}
+
+/// Interpret `802-1x.ca-cert`: a `file://` path, or any other blob.
+fn parse_ca(bytes: &[u8]) -> CaMode {
+    let bytes = bytes
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .map_or(&[][..], |last| &bytes[..=last]);
+    let Some(path) = bytes.strip_prefix(b"file://") else {
+        return CaMode::Stored;
+    };
+    let Ok(path) = std::str::from_utf8(path) else {
+        return CaMode::Stored;
+    };
+    if path.is_empty() {
+        CaMode::Stored
+    } else {
+        CaMode::File(path.to_owned())
     }
 }
 
@@ -1824,6 +2029,16 @@ pub fn validate(
         validate_security(&mut errors, before.security.as_ref(), security);
         settings.security = security.apply(before.security.as_ref());
     }
+    if settings.eap.is_some()
+        && security_mode(settings.security.as_ref()) == SecurityMode::Enterprise
+    {
+        validate_eap(
+            &mut errors,
+            before.eap.as_ref(),
+            settings.eap.as_ref(),
+            security,
+        );
+    }
     if let Some(wireguard) = wireguard {
         validate_wireguard_secrets(&mut errors, after, wireguard);
     }
@@ -1952,6 +2167,11 @@ fn validate_security(
     before: Option<&WirelessSecurity>,
     edit: &SecurityEdit,
 ) {
+    // 802.1X has its own password and validation.
+    if edit.mode == SecurityMode::Enterprise {
+        return;
+    }
+
     if let Some(psk) = &edit.new_psk
         && !is_valid_psk(psk.expose())
     {
@@ -1987,7 +2207,72 @@ fn security_mode(security: Option<&WirelessSecurity>) -> SecurityMode {
     match security.and_then(|security| security.key_mgmt.as_ref()) {
         Some(KeyMgmt::WpaPsk) => SecurityMode::Wpa2,
         Some(KeyMgmt::Sae) => SecurityMode::Wpa3,
+        Some(KeyMgmt::WpaEap) => SecurityMode::Enterprise,
         _ => SecurityMode::Open,
+    }
+}
+
+/// Validate the editable 802.1X settings.
+fn validate_eap(
+    errors: &mut Vec<FieldError>,
+    before: Option<&EapSettings>,
+    after: Option<&EapSettings>,
+    edit: Option<&SecurityEdit>,
+) {
+    let Some(after) = after else {
+        return;
+    };
+    // An unsupported method keeps the whole section untouched.
+    if !after.is_editable() {
+        return;
+    }
+
+    if after.identity.trim().is_empty() {
+        errors.push(FieldError::new(
+            "802-1x.identity",
+            "identity cannot be empty",
+        ));
+    }
+
+    if !after.method.accepts_phase2(&after.phase2_auth) {
+        // A value nmru does not know is left alone when it has not changed.
+        let unchanged = before.is_some_and(|before| {
+            before.method == after.method && before.phase2_auth == after.phase2_auth
+        });
+        if !unchanged {
+            errors.push(FieldError::new(
+                "802-1x.phase2-auth",
+                format!(
+                    "phase 2 must be one of: {}",
+                    after.method.phase2_methods().join(", ")
+                ),
+            ));
+        }
+    }
+
+    if let CaMode::File(path) = &after.ca {
+        let path = std::path::Path::new(path);
+        if !path.is_absolute() {
+            errors.push(FieldError::new(
+                "802-1x.ca-cert",
+                "CA file must be an absolute path",
+            ));
+        } else if !path.is_file() {
+            errors.push(FieldError::new("802-1x.ca-cert", "CA file does not exist"));
+        }
+    }
+
+    // A new profile must carry a password when NetworkManager will keep it.
+    if before.is_none()
+        && after.password_flags.storage == PskStorage::System
+        && edit
+            .and_then(|edit| edit.new_eap_password.as_ref())
+            .is_none()
+    {
+        errors.push(FieldError::new(
+            "802-1x.password",
+            "a password is required for 802.1X",
+        ));
     }
 }
 
@@ -2080,6 +2365,14 @@ pub fn edit_to_map(
         before.security.as_ref(),
         settings.security.as_ref(),
         after.security(),
+    );
+    diff_eap(
+        &mut map,
+        before.eap.as_ref(),
+        settings.eap.as_ref(),
+        after
+            .security()
+            .and_then(|edit| edit.new_eap_password.as_ref()),
     );
     diff_ethernet(
         &mut map,
@@ -2224,20 +2517,23 @@ fn diff_security(
             edit.mode.key_mgmt().as_ref().map(KeyMgmt::as_str),
         );
     }
-    if before.is_none() || before_flags != after_flags {
-        write_scalar(
-            map,
-            WIRELESS_SECURITY,
-            "psk-flags",
-            Some(OwnedValue::from(after_flags.to_bits())),
-        );
-    }
-    // A system-owned password lives in the profile; a wallet one is stored by
-    // the worker and "ask every time" keeps none.
-    if edit.storage == PskStorage::System
-        && let Some(psk) = &edit.new_psk
-    {
-        write_string(map, WIRELESS_SECURITY, "psk", Some(psk.expose()));
+    // Enterprise profiles keep their secrets in `802-1x`, not in a PSK.
+    if edit.mode != SecurityMode::Enterprise {
+        if before.is_none() || before_flags != after_flags {
+            write_scalar(
+                map,
+                WIRELESS_SECURITY,
+                "psk-flags",
+                Some(OwnedValue::from(after_flags.to_bits())),
+            );
+        }
+        // A system-owned password lives in the profile; a wallet one is stored
+        // by the worker and "ask every time" keeps none.
+        if edit.storage == PskStorage::System
+            && let Some(psk) = &edit.new_psk
+        {
+            write_string(map, WIRELESS_SECURITY, "psk", Some(psk.expose()));
+        }
     }
     // Adding security also points `802-11-wireless` at the new section.
     if before.is_none() {
@@ -2247,6 +2543,100 @@ fn diff_security(
             WIRELESS_SECURITY_REF,
             Some(WIRELESS_SECURITY),
         );
+    }
+}
+
+/// Diff the `802-1x` section of an enterprise profile.
+///
+/// A method nmru does not model leaves the whole section byte-for-byte alone.
+fn diff_eap(
+    map: &mut RawSettings,
+    before: Option<&EapSettings>,
+    after: Option<&EapSettings>,
+    new_password: Option<&Secret>,
+) {
+    if before.is_some_and(|eap| !eap.is_editable()) || after.is_some_and(|eap| !eap.is_editable()) {
+        return;
+    }
+    let Some(after) = after else {
+        if before.is_some() {
+            map.remove(EAP_1X);
+        }
+        return;
+    };
+
+    let is_new = before.is_none();
+    if (is_new || before.map(|eap| &eap.method) != Some(&after.method))
+        && let Some(method) = after.method.as_str()
+    {
+        write_scalar(map, EAP_1X, "eap", Some(owned_string_list(&[method])));
+    }
+    if is_new || before.map(|eap| eap.phase2_auth.as_str()) != Some(after.phase2_auth.as_str()) {
+        write_string(map, EAP_1X, "phase2-auth", Some(after.phase2_auth.as_str()));
+    }
+    if is_new || before.map(|eap| eap.identity.as_str()) != Some(after.identity.as_str()) {
+        write_string(map, EAP_1X, "identity", Some(after.identity.as_str()));
+    }
+    if is_new
+        || before.and_then(|eap| eap.anonymous_identity.as_deref())
+            != after.anonymous_identity.as_deref()
+    {
+        write_string(
+            map,
+            EAP_1X,
+            "anonymous-identity",
+            after.anonymous_identity.as_deref(),
+        );
+    }
+    if is_new
+        || before.and_then(|eap| eap.domain_suffix_match.as_deref())
+            != after.domain_suffix_match.as_deref()
+    {
+        write_string(
+            map,
+            EAP_1X,
+            "domain-suffix-match",
+            after.domain_suffix_match.as_deref(),
+        );
+    }
+    if is_new || before.map(|eap| &eap.ca) != Some(&after.ca) {
+        write_ca(map, &after.ca);
+    }
+    if is_new || before.map(|eap| eap.password_flags) != Some(after.password_flags) {
+        write_scalar(
+            map,
+            EAP_1X,
+            "password-flags",
+            Some(OwnedValue::from(after.password_flags.to_bits())),
+        );
+    }
+    if after.password_flags.storage == PskStorage::System
+        && let Some(password) = new_password
+    {
+        write_string(map, EAP_1X, "password", Some(password.expose()));
+    }
+}
+
+/// Write `ca-cert`/`system-ca-certs` for a CA choice, clearing the other mode.
+fn write_ca(map: &mut RawSettings, ca: &CaMode) {
+    match ca {
+        CaMode::None => {
+            remove_key(map, EAP_1X, "ca-cert");
+            remove_key(map, EAP_1X, "system-ca-certs");
+        }
+        CaMode::System => {
+            remove_key(map, EAP_1X, "ca-cert");
+            write_scalar(map, EAP_1X, "system-ca-certs", Some(OwnedValue::from(true)));
+        }
+        CaMode::File(path) => {
+            let mut value = format!("file://{path}").into_bytes();
+            // NetworkManager stores `ca-cert` as a NUL-terminated byte array.
+            value.push(0);
+            write_bytes(map, EAP_1X, "ca-cert", Some(&value));
+            remove_key(map, EAP_1X, "system-ca-certs");
+        }
+        // Unknown blobs are never rewritten.
+        CaMode::Stored => {}
     }
 }
 
@@ -2611,9 +3001,11 @@ fn write_data(data: &mut HashMap<String, String>, key: &str, value: &str) {
 /// The settings in `map` that carry a secret and so may need
 /// [`merge_current_secrets`] before an `Update`.
 ///
-/// A setting is listed only when the map actually writes one of its secrets:
-/// NetworkManager replaces a setting's secrets only when the update map
-/// contains one.
+/// Usually a setting is listed only when the map actually writes one of its
+/// secrets: NetworkManager replaces a setting's secrets only when the update
+/// map contains one. The `802-1x` section is listed whenever it is present so
+/// an edit that writes only `identity` (or another non-secret key) still brings
+/// the stored password along.
 #[must_use]
 pub fn settings_with_secrets(map: &RawSettings) -> Vec<&'static str> {
     let mut settings = Vec::new();
@@ -2627,6 +3019,11 @@ pub fn settings_with_secrets(map: &RawSettings) -> Vec<&'static str> {
         .is_some_and(|section| section.contains_key("psk"))
     {
         settings.push(WIRELESS_SECURITY);
+    }
+    // Editing any `802-1x` field can carry a secret into `Update`, so always
+    // merge the section's stored secrets before writing it.
+    if map.contains_key(EAP_1X) {
+        settings.push(EAP_1X);
     }
     if map.get(VPN).is_some_and(|section| {
         section
@@ -2677,6 +3074,15 @@ pub fn merge_current_secrets(map: &mut RawSettings, setting: &str, current: &Raw
                 map_section
                     .entry("psk".to_owned())
                     .or_insert_with(|| psk.clone());
+            }
+        }
+        EAP_1X => {
+            // `Update` replaces every secret of a setting, so keep all the
+            // stored 802.1X secrets the map does not write itself.
+            for (key, value) in current_section {
+                map_section
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         VPN => {
@@ -2848,6 +3254,11 @@ fn write_bytes(map: &mut RawSettings, section: &str, key: &str, value: Option<&[
 
 fn owned_str(value: &str) -> OwnedValue {
     OwnedValue::from(Str::from(value))
+}
+
+fn owned_string_list(values: &[&str]) -> OwnedValue {
+    let values: Vec<String> = values.iter().map(|value| (*value).to_owned()).collect();
+    OwnedValue::try_from(Value::from(values)).expect("string array")
 }
 
 fn owned<T>(value: T) -> OwnedValue

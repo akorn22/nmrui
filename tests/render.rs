@@ -267,6 +267,37 @@ fn new_wifi_password_field_has_no_unchanged_hint() {
 }
 
 #[test]
+fn new_enterprise_profile_form() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    let editor = new_form_editor(&mut app);
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_cursor(FieldKey::SecurityIdentity);
+    assert_snapshot!(render(&app, 100, 50, false));
+}
+
+#[test]
+fn new_enterprise_profile_form_fits_narrow_width() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    let editor = new_form_editor(&mut app);
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_cursor(FieldKey::SecurityNoCaWarning);
+    let rendered = render(&app, 80, 24, false);
+    for expected in ["802.1X", "EAP method", "Identity", "CA check"] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected:?} at 80x24:\n{rendered}"
+        );
+    }
+    assert!(rendered.contains("no CA: the server is not verified"));
+}
+
+#[test]
 fn profile_editor_ethernet() {
     let mut app = app();
     select_saved(&mut app, "Wired connection 1");

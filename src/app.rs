@@ -1731,6 +1731,18 @@ impl App {
             return Mode::Browse(browse);
         }
 
+        // An unsaved 802.1X network has no stored profile to update and the
+        // nmrs quick-connect path has no secrets, so open the create editor
+        // instead.
+        if let Target::Wifi {
+            ssid,
+            security: crate::nm::SecurityKind::Enterprise,
+            ..
+        } = &target
+        {
+            return Mode::NewProfileEditor(ProfileEditor::new_profile_enterprise(ssid, browse));
+        }
+
         if let Target::Wifi { security, .. } = &target
             && !security.is_supported()
         {

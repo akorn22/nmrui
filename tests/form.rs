@@ -90,6 +90,54 @@ fn wpa2_system_raw() -> RawSettings {
     raw
 }
 
+/// A saved PEAP profile with the literal settings a real NetworkManager
+/// returns for the task's `nmcli` example.
+fn enterprise_raw() -> RawSettings {
+    let mut connection = HashMap::new();
+    connection.insert("id".to_owned(), OwnedValue::from(Str::from("uni")));
+    connection.insert(
+        "uuid".to_owned(),
+        OwnedValue::from(Str::from("8d3f1f40-2e3a-4e52-9a32-3f2c1b0e6a44")),
+    );
+    connection.insert(
+        "type".to_owned(),
+        OwnedValue::from(Str::from("802-11-wireless")),
+    );
+    let mut wireless = HashMap::new();
+    wireless.insert(
+        "ssid".to_owned(),
+        OwnedValue::try_from(Value::from(b"Uni".to_vec())).expect("ssid"),
+    );
+    wireless.insert(
+        "security".to_owned(),
+        OwnedValue::from(Str::from("802-11-wireless-security")),
+    );
+    let mut security = HashMap::new();
+    security.insert(
+        "key-mgmt".to_owned(),
+        OwnedValue::from(Str::from("wpa-eap")),
+    );
+    let mut eap = HashMap::new();
+    eap.insert(
+        "eap".to_owned(),
+        OwnedValue::try_from(Value::from(vec!["peap".to_owned()])).expect("eap"),
+    );
+    eap.insert(
+        "phase2-auth".to_owned(),
+        OwnedValue::from(Str::from("mschapv2")),
+    );
+    eap.insert(
+        "identity".to_owned(),
+        OwnedValue::from(Str::from("probe-user")),
+    );
+    RawSettings::from([
+        ("connection".to_owned(), connection),
+        ("802-11-wireless".to_owned(), wireless),
+        ("802-11-wireless-security".to_owned(), security),
+        ("802-1x".to_owned(), eap),
+    ])
+}
+
 fn map_text(map: &RawSettings, section: &str, key: &str) -> String {
     String::try_from(map[section][key].try_clone().expect("clone")).expect("string")
 }
@@ -338,6 +386,229 @@ fn switching_to_open_hides_the_password_and_storage_fields() {
     assert!(!form.is_visible(password));
     assert!(!form.is_visible(storage));
     assert!(form.is_visible(mode));
+}
+
+fn form_field_index<S>(form: &Form<S>, key: FieldKey) -> usize {
+    form.fields()
+        .iter()
+        .position(|field| field.key() == key)
+        .expect("field exists")
+}
+
+#[test]
+fn enterprise_fields_are_shown_only_in_802_1x_mode() {
+    let raw = enterprise_raw();
+    let model = profile::parse(&raw).settings;
+    let mut form = Form::from_profile(&model, &raw);
+
+    assert_eq!(
+        form.field(FieldKey::SecurityKeyMgmt).unwrap().value(),
+        "802.1X"
+    );
+    assert_eq!(
+        form.field(FieldKey::SecurityEapMethod).unwrap().value(),
+        "PEAP"
+    );
+    assert_eq!(
+        form.field(FieldKey::SecurityPhase2).unwrap().value(),
+        "MSCHAPv2"
+    );
+    assert_eq!(
+        form.field(FieldKey::SecurityIdentity).unwrap().value(),
+        "probe-user"
+    );
+    let identity = form_field_index(&form, FieldKey::SecurityIdentity);
+    let password = form_field_index(&form, FieldKey::SecurityPassword);
+    assert!(!form.is_hidden(identity));
+    assert!(form.is_hidden(password));
+
+    form.set_choice(FieldKey::SecurityKeyMgmt, 1); // WPA2
+    assert!(form.is_hidden(identity));
+    assert!(!form.is_hidden(password));
+
+    form.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    assert!(!form.is_hidden(identity));
+    assert!(form.is_hidden(password));
+}
+
+#[test]
+fn an_unknown_eap_method_keeps_the_group_read_only() {
+    let mut raw = enterprise_raw();
+    raw.get_mut("802-1x").expect("802-1x section").insert(
+        "eap".to_owned(),
+        OwnedValue::try_from(Value::from(vec!["tls".to_owned()])).expect("eap"),
+    );
+    let model = profile::parse(&raw).settings;
+    let form = Form::from_profile(&model, &raw);
+
+    assert!(
+        form.field(FieldKey::SecurityKeyMgmt)
+            .unwrap()
+            .is_read_only()
+    );
+    assert!(form.field(FieldKey::SecurityEapNote).is_some());
+    assert!(
+        form.field(FieldKey::SecurityEapMethod)
+            .unwrap()
+            .is_read_only()
+    );
+    assert!(
+        form.field(FieldKey::SecurityIdentity)
+            .unwrap()
+            .is_read_only()
+    );
+    assert!(form.field(FieldKey::SecurityEapPassword).is_none());
+    assert_eq!(
+        form.field(FieldKey::SecurityEapMethod).unwrap().value(),
+        "tls"
+    );
+}
+
+#[test]
+fn phase2_choices_follow_the_eap_method() {
+    let raw = enterprise_raw();
+    let model = profile::parse(&raw).settings;
+    let mut form = Form::from_profile(&model, &raw);
+
+    form.set_choice(FieldKey::SecurityPhase2, 0);
+    assert_eq!(
+        form.field(FieldKey::SecurityPhase2).unwrap().value(),
+        "MSCHAPv2"
+    );
+
+    form.set_choice(FieldKey::SecurityEapMethod, 1); // TTLS
+    form.set_choice(FieldKey::SecurityPhase2, 0);
+    assert_eq!(form.field(FieldKey::SecurityPhase2).unwrap().value(), "PAP");
+
+    form.set_choice(FieldKey::SecurityEapMethod, 0); // PEAP
+    form.set_choice(FieldKey::SecurityPhase2, 0);
+    assert_eq!(
+        form.field(FieldKey::SecurityPhase2).unwrap().value(),
+        "MSCHAPv2"
+    );
+}
+
+#[test]
+fn ca_file_and_warning_rows_follow_the_ca_choice() {
+    let raw = enterprise_raw();
+    let model = profile::parse(&raw).settings;
+    let mut form = Form::from_profile(&model, &raw);
+
+    let ca_file = form_field_index(&form, FieldKey::SecurityCaFile);
+    let warning = form_field_index(&form, FieldKey::SecurityNoCaWarning);
+    assert!(form.is_hidden(ca_file));
+    assert!(!form.is_hidden(warning));
+
+    form.set_choice(FieldKey::SecurityCa, 1); // System
+    assert!(form.is_hidden(ca_file));
+    assert!(form.is_hidden(warning));
+
+    form.set_choice(FieldKey::SecurityCa, 2); // File
+    assert!(!form.is_hidden(ca_file));
+    assert!(form.is_hidden(warning));
+
+    form.set_choice(FieldKey::SecurityCa, 0); // None
+    assert!(form.is_hidden(ca_file));
+    assert!(!form.is_hidden(warning));
+}
+
+#[test]
+fn selecting_an_unsaved_enterprise_network_opens_the_create_form() {
+    let mut app = common::app();
+    common::select_wifi(&mut app, "Corp");
+    let dispatch = app.dispatch(Action::Enter, now());
+
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::NewProfileEditor(_)));
+    let editor = create_editor(&mut app);
+    let form = editor.form();
+    assert_eq!(form.field(FieldKey::WifiSsid).unwrap().value(), "Corp");
+    assert_eq!(
+        form.field(FieldKey::SecurityKeyMgmt).unwrap().value(),
+        "802.1X"
+    );
+    assert_eq!(
+        form.current().map(nmru::state::form::Field::key),
+        Some(FieldKey::SecurityIdentity)
+    );
+}
+
+#[test]
+fn creating_an_enterprise_profile_emits_the_literal_map() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wifi);
+    let editor = create_editor(&mut app);
+    editor.set_text(FieldKey::WifiSsid, "Campus");
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_text(FieldKey::SecurityEapPassword, "probe-pass-123");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+        panic!("expected AddProfile");
+    };
+    assert_eq!(map_text(map, "connection", "type"), "802-11-wireless");
+    assert_eq!(map_text(map, "connection", "id"), "Campus");
+    assert_eq!(map_bytes(map, "802-11-wireless", "ssid"), b"Campus");
+    assert_eq!(
+        map_text(map, "802-11-wireless", "security"),
+        "802-11-wireless-security"
+    );
+    assert_eq!(
+        map_text(map, "802-11-wireless-security", "key-mgmt"),
+        "wpa-eap"
+    );
+    assert!(!map["802-11-wireless-security"].contains_key("psk-flags"));
+    assert_eq!(
+        Vec::<String>::try_from(map["802-1x"]["eap"].try_clone().unwrap()).unwrap(),
+        vec!["peap".to_owned()]
+    );
+    assert_eq!(map_text(map, "802-1x", "phase2-auth"), "mschapv2");
+    assert_eq!(map_text(map, "802-1x", "identity"), "probe-user");
+    assert_eq!(map_u32(map, "802-1x", "password-flags"), 0);
+    assert_eq!(map_text(map, "802-1x", "password"), "probe-pass-123");
+    assert!(!map["802-1x"].contains_key("ca-cert"));
+    assert!(!map["802-1x"].contains_key("system-ca-certs"));
+    assert!(matches!(wallet, WalletChange::None));
+}
+
+#[test]
+fn enterprise_validation_errors_land_on_their_fields() {
+    let mut app = common::app();
+    open_create(&mut app, NewProfileKind::Wifi);
+    let editor = create_editor(&mut app);
+    editor.set_text(FieldKey::WifiSsid, "Campus");
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_choice(FieldKey::SecurityCa, 2); // File
+    editor.set_text(FieldKey::SecurityCaFile, "relative/ca.pem");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(dispatch.commands.is_empty());
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the create form");
+    };
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::SecurityIdentity)
+            .and_then(|field| field.error()),
+        Some("identity cannot be empty")
+    );
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::SecurityCaFile)
+            .and_then(|field| field.error()),
+        Some("CA file must be an absolute path")
+    );
+    assert_eq!(
+        editor
+            .form()
+            .field(FieldKey::SecurityEapPassword)
+            .and_then(|field| field.error()),
+        Some("a password is required for 802.1X")
+    );
 }
 
 #[test]

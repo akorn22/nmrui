@@ -106,13 +106,13 @@ fn saved_network_activates_profile_instead_of_prompting() {
 }
 
 #[test]
-fn enterprise_network_is_rejected_in_v1() {
+fn enterprise_network_opens_the_prefilled_create_form() {
     let mut app = app();
     select_wifi(&mut app, "Corp");
     let dispatch = app.dispatch(Action::Enter, now());
     assert!(dispatch.commands.is_empty());
-    assert!(matches!(app.mode(), Mode::Browse(_)));
-    assert_eq!(app.toasts().len(), 1);
+    assert!(matches!(app.mode(), Mode::NewProfileEditor(_)));
+    assert!(app.toasts().is_empty());
 }
 
 #[test]

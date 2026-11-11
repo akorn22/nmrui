@@ -158,6 +158,7 @@ pub fn parse(file_name: &str, contents: &str) -> Result<WgImport, ImportError> {
             },
             wireless: None,
             security: None,
+            eap: None,
             ethernet: None,
             wireguard: Some(WireguardSettings {
                 listen_port: interface.listen_port,
