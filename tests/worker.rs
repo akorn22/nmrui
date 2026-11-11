@@ -37,6 +37,7 @@ struct FakeBackend {
     mode: Mode,
     started: mpsc::UnboundedSender<()>,
     deactivations: AtomicUsize,
+    snapshots: AtomicUsize,
     update_fails: AtomicBool,
     add_fails: AtomicBool,
     adds: Mutex<Vec<RawSettings>>,
@@ -52,6 +53,7 @@ impl FakeBackend {
             mode,
             started,
             deactivations: AtomicUsize::new(0),
+            snapshots: AtomicUsize::new(0),
             update_fails: AtomicBool::new(false),
             add_fails: AtomicBool::new(false),
             adds: Mutex::new(Vec::new()),
@@ -79,6 +81,7 @@ impl FakeBackend {
             mode,
             started,
             deactivations: AtomicUsize::new(0),
+            snapshots: AtomicUsize::new(0),
             update_fails: AtomicBool::new(false),
             add_fails: AtomicBool::new(false),
             adds: Mutex::new(Vec::new()),
@@ -106,10 +109,16 @@ impl FakeBackend {
     fn imported(&self) -> Vec<PathBuf> {
         self.imports.lock().expect("imports lock").clone()
     }
+
+    /// How many full snapshots have been built.
+    fn snapshots(&self) -> usize {
+        self.snapshots.load(Ordering::SeqCst)
+    }
 }
 
 impl NetworkBackend for FakeBackend {
     async fn snapshot(&self) -> Result<Snapshot, AppError> {
+        self.snapshots.fetch_add(1, Ordering::SeqCst);
         Ok(Snapshot::default())
     }
 
@@ -384,6 +393,108 @@ async fn cancel_is_responsive_while_refresh_is_debounced() {
     }
 
     drop(nudges);
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn nudges_and_a_refresh_all_coalesce_into_one_snapshot() {
+    let (backend, _started, nudges, mut ready) = FakeBackend::new_nudgeable(Mode::Fail);
+    let mut harness = Harness::start(Arc::clone(&backend));
+    tokio::time::timeout(Duration::from_secs(5), ready.recv())
+        .await
+        .expect("monitor should subscribe")
+        .expect("ready signal");
+
+    nudges.send(()).expect("monitor alive");
+    nudges.send(()).expect("monitor alive");
+    // Let the worker receive both nudges before the command, so this test
+    // exercises "command after the nudges".
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    harness.command(Command::RefreshAll).await;
+
+    match harness.event().await {
+        BackendEvent::Snapshot(_) => {}
+        _ => panic!("expected a snapshot"),
+    }
+
+    // The command refresh covers the pending nudge, so no second snapshot may
+    // follow when the nudge debounce would have fired.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(backend.snapshots(), 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), harness.events.recv())
+            .await
+            .is_err(),
+        "coalesced refresh leaked an extra event"
+    );
+
+    drop(nudges);
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_nudge_after_a_command_refresh_still_refreshes() {
+    let (backend, _started, nudges, mut ready) = FakeBackend::new_nudgeable(Mode::Fail);
+    let mut harness = Harness::start(Arc::clone(&backend));
+    tokio::time::timeout(Duration::from_secs(5), ready.recv())
+        .await
+        .expect("monitor should subscribe")
+        .expect("ready signal");
+
+    harness.command(Command::RefreshAll).await;
+    match harness.event().await {
+        BackendEvent::Snapshot(_) => {}
+        _ => panic!("expected the command snapshot"),
+    }
+    assert_eq!(backend.snapshots(), 1);
+
+    // This change may not be in the snapshot above even though it arrived
+    // within the coalescing window, so it must still schedule a refresh.
+    nudges.send(()).expect("monitor alive");
+    match harness.event().await {
+        BackendEvent::Snapshot(_) => {}
+        _ => panic!("expected the nudge snapshot"),
+    }
+    assert_eq!(backend.snapshots(), 2);
+
+    drop(nudges);
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_mutating_command_refreshes_even_right_after_another_snapshot() {
+    let (backend, _started) = FakeBackend::new(Mode::Fail);
+    let mut harness = Harness::start(Arc::clone(&backend));
+
+    harness.command(Command::RefreshAll).await;
+    match harness.event().await {
+        BackendEvent::Snapshot(_) => {}
+        _ => panic!("expected the first snapshot"),
+    }
+    assert_eq!(backend.snapshots(), 1);
+
+    harness
+        .command(Command::Forget {
+            target: Target::Profile {
+                uuid: Uuid::from_u128(9),
+                interface: None,
+            },
+        })
+        .await;
+
+    match harness.event().await {
+        BackendEvent::OperationResult { operation, result } => {
+            assert_eq!(operation, Operation::Forget);
+            assert_eq!(result, Ok(()));
+        }
+        _ => panic!("expected a Forget OperationResult"),
+    }
+    match harness.event().await {
+        BackendEvent::Snapshot(_) => {}
+        _ => panic!("expected the refresh after the mutation"),
+    }
+    assert_eq!(backend.snapshots(), 2);
+
     harness.shutdown().await;
 }
 

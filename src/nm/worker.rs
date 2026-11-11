@@ -18,8 +18,15 @@ use crate::nm::secrets::SecretStore;
 use crate::nm::{AppError, NetworkBackend};
 
 const NUDGE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// Snapshots closer together than this are duplicates of one refresh.
+const REFRESH_COALESCE: Duration = Duration::from_millis(500);
 /// The largest wg-quick file nmru is willing to read, in bytes.
 const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
+
+/// Whether a snapshot was produced too recently for another scheduled refresh.
+fn refreshed_recently(last_refresh: Option<Instant>, now: Instant) -> bool {
+    last_refresh.is_some_and(|last| now.saturating_duration_since(last) < REFRESH_COALESCE)
+}
 
 /// Run the worker until the command channel closes.
 pub async fn run<B: NetworkBackend>(
@@ -35,17 +42,41 @@ pub async fn run<B: NetworkBackend>(
     let mut current: Option<(crate::state::connect::AttemptId, JoinHandle<()>)> = None;
     let mut monitor_open = true;
     let mut refresh_at: Option<Instant> = None;
+    let mut last_refresh: Option<Instant> = None;
 
     loop {
         tokio::select! {
             command = command_rx.recv() => {
                 let Some(command) = command else { break };
                 // Commands stay responsive while a monitor refresh is pending.
-                handle_command(command, &backend, &event_tx, &agent_tx, &store, &mut current).await;
+                let refreshed = handle_command(
+                    command,
+                    &backend,
+                    &event_tx,
+                    &agent_tx,
+                    &store,
+                    &mut current,
+                    last_refresh,
+                )
+                .await;
+                if refreshed {
+                    last_refresh = Some(Instant::now());
+                    // This snapshot covers the change the pending nudge saw.
+                    refresh_at = None;
+                }
             }
-            nudge = nudge_rx.recv(), if monitor_open && refresh_at.is_none() => {
+            nudge = nudge_rx.recv(), if monitor_open => {
                 if nudge.is_some() {
-                    refresh_at = Some(Instant::now() + NUDGE_DEBOUNCE);
+                    // A change can arrive just after a snapshot (for example
+                    // DHCP state right after connecting), so a nudge always
+                    // leads to a refresh unless one is already pending. The
+                    // debounce is not restarted by later nudges: a steady
+                    // stream of property changes would otherwise starve it.
+                    // Nudges are received while one is pending so none stays
+                    // queued to replay after a command's own refresh.
+                    if refresh_at.is_none() {
+                        refresh_at = Some(Instant::now() + NUDGE_DEBOUNCE);
+                    }
                 } else {
                     // Monitor task ended; keep serving commands without
                     // spinning on the closed channel.
@@ -55,7 +86,9 @@ pub async fn run<B: NetworkBackend>(
             _ = sleep_until(refresh_at.unwrap_or_else(Instant::now)), if refresh_at.is_some() => {
                 refresh_at = None;
                 while nudge_rx.try_recv().is_ok() {}
-                refresh(&backend, &event_tx).await;
+                if refresh(&backend, &event_tx).await {
+                    last_refresh = Some(Instant::now());
+                }
             }
         }
     }
@@ -73,9 +106,17 @@ async fn handle_command<B: NetworkBackend>(
     agent_tx: &mpsc::Sender<AgentReply>,
     store: &Arc<dyn SecretStore>,
     current: &mut Option<(crate::state::connect::AttemptId, JoinHandle<()>)>,
-) {
+    last_refresh: Option<Instant>,
+) -> bool {
+    let mut refreshed = false;
     match command {
-        Command::RefreshAll => refresh(backend, event_tx).await,
+        Command::RefreshAll => {
+            // The app's periodic ticker can land right after a command or
+            // monitor refresh; that snapshot already covers it.
+            if !refreshed_recently(last_refresh, Instant::now()) {
+                refreshed = refresh(backend, event_tx).await;
+            }
+        }
         Command::Scan => {
             let result = backend.scan().await;
             let ok = result.is_ok();
@@ -88,7 +129,7 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::Activate {
@@ -147,7 +188,7 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::ToggleWifi { enabled } => {
@@ -162,7 +203,7 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::ToggleAutoconnect { uuid, enabled } => {
@@ -177,7 +218,7 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::Rename { uuid, name } => {
@@ -192,7 +233,7 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::LoadProfile { uuid } => {
@@ -253,7 +294,7 @@ async fn handle_command<B: NetworkBackend>(
                     }
                     WalletChange::None => {}
                 }
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::AddProfile { map, wallet } => {
@@ -285,7 +326,7 @@ async fn handle_command<B: NetworkBackend>(
                     )
                     .await;
                 }
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::Forget { target } => {
@@ -314,7 +355,7 @@ async fn handle_command<B: NetworkBackend>(
                     )
                     .await;
                 }
-                refresh(backend, event_tx).await;
+                refreshed = refresh(backend, event_tx).await;
             }
         }
         Command::AnswerSecret { request, answer } => {
@@ -327,6 +368,7 @@ async fn handle_command<B: NetworkBackend>(
             forward(agent_tx, request, AgentReply::Discard(request)).await;
         }
     }
+    refreshed
 }
 
 /// Read a candidate import file into a zeroizing string.
@@ -373,10 +415,15 @@ async fn forward(
     }
 }
 
-async fn refresh<B: NetworkBackend>(backend: &Arc<B>, event_tx: &mpsc::Sender<BackendEvent>) {
+/// Fetch and send a snapshot. Returns whether one was produced.
+async fn refresh<B: NetworkBackend>(
+    backend: &Arc<B>,
+    event_tx: &mpsc::Sender<BackendEvent>,
+) -> bool {
     match backend.snapshot().await {
         Ok(snapshot) => {
             send(event_tx, BackendEvent::Snapshot(Box::new(snapshot))).await;
+            true
         }
         Err(error) => {
             send(
@@ -387,6 +434,7 @@ async fn refresh<B: NetworkBackend>(backend: &Arc<B>, event_tx: &mpsc::Sender<Ba
                 },
             )
             .await;
+            false
         }
     }
 }

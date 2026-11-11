@@ -11,7 +11,9 @@ use std::{
 
 use clap::Parser;
 use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind},
+    event::{
+        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind, MouseEventKind,
+    },
     execute,
 };
 use futures::StreamExt;
@@ -149,40 +151,54 @@ async fn main() -> color_eyre::Result<()> {
 
     send_commands(&command_tx, app.startup_commands()).await;
 
+    let mut dirty = true;
     let control = loop {
-        terminal.draw(|frame| ui.draw(frame, &app))?;
+        if dirty {
+            terminal.draw(|frame| ui.draw(frame, &app))?;
+            dirty = false;
+        }
 
         let control = tokio::select! {
             event = input.next() => {
                 match event {
-                    Some(Ok(event)) => match event {
-                        Event::Key(key) if key.kind == KeyEventKind::Press => {
-                            if let Some(action) = keymap::map_key(&key, app.mode(), ui.keymap())
-                                && dispatch(&mut app, &command_tx, action).await
-                                    == ControlFlow::Quit
-                            {
-                                break ControlFlow::Quit;
+                    Some(Ok(event)) => {
+                        let key_action = match &event {
+                            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                                keymap::map_key(key, app.mode(), ui.keymap())
                             }
+                            _ => None,
+                        };
+                        let mouse_action = match &event {
+                            Event::Mouse(mouse_event) => mouse_action(mouse_event.kind),
+                            _ => None,
+                        };
+                        if event_needs_redraw(&event, key_action.is_some()) {
+                            dirty = true;
                         }
-                        Event::Mouse(mouse_event) => {
-                            use crossterm::event::MouseEventKind;
-                            let action = match mouse_event.kind {
-                                MouseEventKind::ScrollDown => Some(Action::Move(1)),
-                                MouseEventKind::ScrollUp => Some(Action::Move(-1)),
-                                _ => None,
-                            };
-                            if let Some(action) = action
-                                && dispatch(&mut app, &command_tx, action).await
-                                    == ControlFlow::Quit
-                            {
-                                break ControlFlow::Quit;
+
+                        match event {
+                            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                                if let Some(action) = key_action
+                                    && dispatch(&mut app, &command_tx, action).await
+                                        == ControlFlow::Quit
+                                {
+                                    break ControlFlow::Quit;
+                                }
                             }
+                            Event::Mouse(_) => {
+                                if let Some(action) = mouse_action
+                                    && dispatch(&mut app, &command_tx, action).await
+                                        == ControlFlow::Quit
+                                {
+                                    break ControlFlow::Quit;
+                                }
+                            }
+                            Event::Resize(width, height) => {
+                                app.dispatch(Action::Resize { width, height }, Instant::now());
+                            }
+                            _ => {}
                         }
-                        Event::Resize(width, height) => {
-                            app.dispatch(Action::Resize { width, height }, Instant::now());
-                        }
-                        _ => {}
-                    },
+                    }
                     Some(Err(error)) => {
                         // In raw mode Ctrl-C is a key, not SIGINT, so without
                         // an input stream the TUI could not be quit at all.
@@ -198,6 +214,7 @@ async fn main() -> color_eyre::Result<()> {
             }
             event = event_rx.recv() => {
                 if let Some(event) = event {
+                    dirty = true;
                     let commands = app.handle_backend_event(event, Instant::now());
                     send_commands(&command_tx, commands).await;
                 }
@@ -207,8 +224,9 @@ async fn main() -> color_eyre::Result<()> {
             _ = sighup.recv() => break ControlFlow::Quit,
             _ = sigint.recv() => break ControlFlow::Quit,
             _ = ticker.tick() => {
-                let commands = app.tick(Instant::now());
-                send_commands(&command_tx, commands).await;
+                let tick = app.tick(Instant::now());
+                dirty |= tick.redraw;
+                send_commands(&command_tx, tick.commands).await;
                 ControlFlow::Continue
             }
         };
@@ -240,6 +258,26 @@ async fn send_commands(command_tx: &mpsc::Sender<Command>, commands: Vec<Command
             tracing::debug!("worker command channel closed");
             break;
         }
+    }
+}
+
+/// The action a mouse event maps to, if any. Pointer moves are deliberately
+/// ignored: mouse capture emits one for every cell crossed.
+fn mouse_action(kind: MouseEventKind) -> Option<Action> {
+    match kind {
+        MouseEventKind::ScrollDown => Some(Action::Move(1)),
+        MouseEventKind::ScrollUp => Some(Action::Move(-1)),
+        _ => None,
+    }
+}
+
+/// Whether an input event should cause a redraw.
+fn event_needs_redraw(event: &Event, key_handled: bool) -> bool {
+    match event {
+        Event::Key(key) => key.kind == KeyEventKind::Press && key_handled,
+        Event::Mouse(mouse_event) => mouse_action(mouse_event.kind).is_some(),
+        Event::Resize(..) => true,
+        _ => false,
     }
 }
 
@@ -466,5 +504,36 @@ mod tests {
         rotate_log(&directory).expect("rotate");
 
         fs::remove_dir_all(directory).expect("clean temp dir");
+    }
+
+    fn mouse(kind: MouseEventKind) -> Event {
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column: 1,
+            row: 1,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn ignored_mouse_moves_and_other_events_do_not_request_a_redraw() {
+        assert!(!event_needs_redraw(&mouse(MouseEventKind::Moved), false));
+        assert!(!event_needs_redraw(&Event::FocusGained, false));
+    }
+
+    #[test]
+    fn scroll_keys_and_resizes_request_a_redraw() {
+        assert!(event_needs_redraw(
+            &mouse(MouseEventKind::ScrollDown),
+            false
+        ));
+        assert!(event_needs_redraw(&mouse(MouseEventKind::ScrollUp), false));
+        let key = Event::Key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('j'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(event_needs_redraw(&key, true));
+        assert!(!event_needs_redraw(&key, false));
+        assert!(event_needs_redraw(&Event::Resize(80, 24), false));
     }
 }

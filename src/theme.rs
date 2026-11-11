@@ -346,14 +346,39 @@ pub fn resolve_palette(name: &str, overrides: &toml::Table) -> (Palette, Vec<Str
     (palette, warnings)
 }
 
-/// Runtime theme with capability-aware color conversion.
+/// Runtime theme with capability-aware colors resolved once at construction.
 #[derive(Debug, Clone)]
 pub struct Theme {
-    true_color: bool,
-    mono: bool,
     pub ascii: bool,
     pub icons: Icons,
     palette: Palette,
+    bg: Color,
+    surface: Color,
+    selection: Color,
+    fg: Color,
+    muted: Color,
+    blue: Color,
+    cyan: Color,
+    purple: Color,
+    green: Color,
+    yellow: Color,
+    red: Color,
+    border_active: Color,
+    border_inactive: Color,
+    shadow: Color,
+}
+
+/// Resolve one palette slot for the terminal's color capabilities.
+fn resolve_color(true_color: bool, mono: bool, slot: SlotColor) -> Color {
+    if mono {
+        Color::Reset
+    } else {
+        match slot {
+            SlotColor::Rgb(r, g, b) if true_color => Color::Rgb(r, g, b),
+            SlotColor::Rgb(r, g, b) => Color::Indexed(nearest_256((r, g, b))),
+            SlotColor::Indexed(index) => Color::Indexed(index),
+        }
+    }
 }
 
 impl Theme {
@@ -386,11 +411,23 @@ impl Theme {
     #[must_use]
     pub fn with_palette(true_color: bool, mono: bool, ascii: bool, palette: Palette) -> Self {
         Self {
-            true_color,
-            mono,
             ascii,
             icons: if ascii { ASCII_ICONS } else { NERD_ICONS },
             palette,
+            bg: resolve_color(true_color, mono, palette.bg),
+            surface: resolve_color(true_color, mono, palette.surface),
+            selection: resolve_color(true_color, mono, palette.selection),
+            fg: resolve_color(true_color, mono, palette.fg),
+            muted: resolve_color(true_color, mono, palette.muted),
+            blue: resolve_color(true_color, mono, palette.blue),
+            cyan: resolve_color(true_color, mono, palette.cyan),
+            purple: resolve_color(true_color, mono, palette.purple),
+            green: resolve_color(true_color, mono, palette.green),
+            yellow: resolve_color(true_color, mono, palette.yellow),
+            red: resolve_color(true_color, mono, palette.red),
+            border_active: resolve_color(true_color, mono, palette.border_active),
+            border_inactive: resolve_color(true_color, mono, palette.border),
+            shadow: if mono { Color::Reset } else { Color::Black },
         }
     }
 
@@ -405,90 +442,74 @@ impl Theme {
         self.palette
     }
 
-    fn color(&self, slot: SlotColor) -> Color {
-        if self.mono {
-            Color::Reset
-        } else {
-            match slot {
-                SlotColor::Rgb(r, g, b) if self.true_color => Color::Rgb(r, g, b),
-                SlotColor::Rgb(r, g, b) => Color::Indexed(nearest_256((r, g, b))),
-                SlotColor::Indexed(index) => Color::Indexed(index),
-            }
-        }
-    }
-
     #[must_use]
     pub fn bg(&self) -> Color {
-        self.color(self.palette.bg)
+        self.bg
     }
 
     #[must_use]
     pub fn surface(&self) -> Color {
-        self.color(self.palette.surface)
+        self.surface
     }
 
     #[must_use]
     pub fn selection(&self) -> Color {
-        self.color(self.palette.selection)
+        self.selection
     }
 
     #[must_use]
     pub fn fg(&self) -> Color {
-        self.color(self.palette.fg)
+        self.fg
     }
 
     #[must_use]
     pub fn muted(&self) -> Color {
-        self.color(self.palette.muted)
+        self.muted
     }
 
     #[must_use]
     pub fn blue(&self) -> Color {
-        self.color(self.palette.blue)
+        self.blue
     }
 
     #[must_use]
     pub fn cyan(&self) -> Color {
-        self.color(self.palette.cyan)
+        self.cyan
     }
 
     #[must_use]
     pub fn purple(&self) -> Color {
-        self.color(self.palette.purple)
+        self.purple
     }
 
     #[must_use]
     pub fn green(&self) -> Color {
-        self.color(self.palette.green)
+        self.green
     }
 
     #[must_use]
     pub fn yellow(&self) -> Color {
-        self.color(self.palette.yellow)
+        self.yellow
     }
 
     #[must_use]
     pub fn red(&self) -> Color {
-        self.color(self.palette.red)
+        self.red
     }
 
     #[must_use]
     pub fn border_active(&self) -> Color {
-        self.color(self.palette.border_active)
+        self.border_active
     }
 
     #[must_use]
     pub fn border_inactive(&self) -> Color {
-        self.color(self.palette.border)
+        self.border_inactive
     }
 
     #[must_use]
     pub fn shadow(&self) -> Color {
-        if self.mono {
-            Color::Reset
-        } else {
-            Color::Black
-        }
+        self.shadow
     }
 
     /// Spinner frame for elapsed milliseconds.
@@ -657,6 +678,28 @@ mod tests {
             Theme::with_palette(false, false, false, palette).blue(),
             ratatui::style::Color::Indexed(244)
         );
+    }
+
+    #[test]
+    fn indexed_theme_colors_match_the_old_lookup() {
+        // Literal values produced by the previous per-getter `nearest_256`
+        // conversion for a non-true-color terminal.
+        let expected = [
+            ("tokyonight", 234, 153, 236),
+            ("catppuccin-mocha", 235, 189, 237),
+            ("gruvbox-dark", 235, 187, 239),
+        ];
+        for (name, bg, fg, selection) in expected {
+            let palette = palette_for(name).unwrap_or_else(|| panic!("{name} missing"));
+            let theme = Theme::with_palette(false, false, false, palette);
+            assert_eq!(theme.bg(), ratatui::style::Color::Indexed(bg), "{name} bg");
+            assert_eq!(theme.fg(), ratatui::style::Color::Indexed(fg), "{name} fg");
+            assert_eq!(
+                theme.selection(),
+                ratatui::style::Color::Indexed(selection),
+                "{name} selection"
+            );
+        }
     }
 
     #[test]

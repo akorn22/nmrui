@@ -2,6 +2,7 @@
 //! commands for the NetworkManager worker.
 
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -36,9 +37,102 @@ pub struct Dispatch {
     pub control: ControlFlow,
 }
 
+/// Result of advancing application timers.
+pub struct Tick {
+    pub commands: Vec<Command>,
+    /// Whether something the UI renders from time has changed.
+    pub redraw: bool,
+}
+
+/// Filtered row indices for each tab, rebuilt only when the underlying data or
+/// the filter text changes.
+#[derive(Debug, Default)]
+struct VisibleIndices {
+    key: Option<(u64, Option<String>)>,
+    networks: Vec<usize>,
+    ethernet: Vec<usize>,
+    vpns: Vec<usize>,
+    saved: Vec<usize>,
+}
+
+impl VisibleIndices {
+    fn matches(&self, revision: u64, filter: Option<&str>) -> bool {
+        self.key
+            .as_ref()
+            .is_some_and(|(cached_revision, cached_filter)| {
+                *cached_revision == revision && cached_filter.as_deref() == filter
+            })
+    }
+
+    fn rebuild(&mut self, data: &NetworkData, filter: Option<&str>, revision: u64) {
+        let query = filter.map(str::to_lowercase);
+        let query = query.as_deref();
+
+        self.networks = data
+            .networks
+            .iter()
+            .enumerate()
+            .filter(|(_, network)| {
+                matches_filter(
+                    &format!(
+                        "{} {} {}",
+                        network.ssid,
+                        network.security.label(),
+                        network.interface
+                    ),
+                    query,
+                )
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.ethernet = data
+            .devices
+            .iter()
+            .enumerate()
+            .filter(|(_, device)| device.kind == DeviceKind::Ethernet)
+            .filter(|(_, device)| {
+                matches_filter(
+                    &format!("{} {}", device.interface, device.state.label()),
+                    query,
+                )
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.vpns = data
+            .vpns
+            .iter()
+            .enumerate()
+            .filter(|(_, vpn)| matches_filter(&format!("{} {}", vpn.id, vpn.provider), query))
+            .map(|(index, _)| index)
+            .collect();
+        self.saved = data
+            .saved
+            .iter()
+            .enumerate()
+            .filter(|(_, profile)| {
+                matches_filter(
+                    &format!("{} {} {}", profile.id, profile.kind.label(), profile.uuid),
+                    query,
+                )
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.key = Some((revision, filter.map(str::to_owned)));
+    }
+}
+
+/// Match a pre-lowercased query against a haystack, or accept everything when
+/// there is no filter.
+fn matches_filter(haystack: &str, query: Option<&str>) -> bool {
+    query.is_none_or(|query| haystack.to_lowercase().contains(query))
+}
+
 /// Top-level application state.
 pub struct App {
     data: NetworkData,
+    /// Bumped whenever `data` is replaced, invalidating the filtered indices.
+    data_revision: u64,
+    visible: RefCell<VisibleIndices>,
     nav: Nav,
     mode: Mode,
     scan: ScanState,
@@ -48,6 +142,7 @@ pub struct App {
     viewport: (u16, u16),
     scan_interval: Duration,
     last_scan: Option<Instant>,
+    last_scan_label: String,
     last_refresh: Instant,
     next_attempt: u64,
     started: bool,
@@ -69,6 +164,8 @@ impl App {
         let now = Instant::now();
         Self {
             data: NetworkData::default(),
+            data_revision: 1,
+            visible: RefCell::new(VisibleIndices::default()),
             nav: Nav::new(),
             mode: Mode::default(),
             scan: ScanState::Never,
@@ -77,6 +174,7 @@ impl App {
             viewport: (0, 0),
             scan_interval: config.scan_interval(),
             last_scan: None,
+            last_scan_label: ScanState::Never.label(now, None),
             last_refresh: now,
             next_attempt: 0,
             started: false,
@@ -93,6 +191,7 @@ impl App {
     pub fn with_data(data: NetworkData, config: &Config) -> Self {
         let mut app = Self::new(config);
         app.data = data;
+        app.data_revision = app.data_revision.wrapping_add(1);
         app
     }
 
@@ -166,22 +265,30 @@ impl App {
         vec![Command::RefreshAll]
     }
 
-    /// Advance timers. Returns periodic refresh commands when due.
-    pub fn tick(&mut self, now: Instant) -> Vec<Command> {
+    /// Advance timers. Returns periodic refresh commands when due and whether
+    /// the screen needs to be redrawn.
+    pub fn tick(&mut self, now: Instant) -> Tick {
+        let had_toasts = !self.toasts.is_empty();
         self.toasts.tick(now);
-        if let ScanState::Cooldown { until } = self.scan
-            && now >= until
-        {
-            self.scan = ScanState::Idle {
-                last: self.last_scan.unwrap_or(now),
-            };
-        }
+        let scan_changed = self.scan.tick(now, self.last_scan);
 
-        if now.duration_since(self.last_refresh) >= self.scan_interval {
+        // The scan label shows elapsed or remaining seconds, so redraw when its
+        // text changes rather than on every tick.
+        let scan_label = self.scan.label(now, self.last_scan);
+        let label_changed = self.last_scan_label != scan_label;
+        self.last_scan_label = scan_label;
+
+        let connecting = matches!(&self.mode, Mode::Connect(flow) if flow.is_in_flight());
+        let scan_active = self.scan.is_in_flight() || self.scan.in_cooldown(now);
+        let redraw = had_toasts || scan_changed || label_changed || connecting || scan_active;
+
+        let commands = if now.duration_since(self.last_refresh) >= self.scan_interval {
             self.last_refresh = now;
-            return vec![Command::RefreshAll];
-        }
-        Vec::new()
+            vec![Command::RefreshAll]
+        } else {
+            Vec::new()
+        };
+        Tick { commands, redraw }
     }
 
     /// Apply a worker event. Returns follow-up commands.
@@ -420,6 +527,7 @@ impl App {
         self.started = true;
         let was_scanning = self.scan.is_in_flight();
         self.data = NetworkData::from_snapshot(snapshot);
+        self.data_revision = self.data_revision.wrapping_add(1);
         self.last_refresh = now;
         self.clamp_selection();
 
@@ -1649,62 +1757,58 @@ impl App {
         }
     }
 
-    fn matches_filter(&self, haystack: &str) -> bool {
-        match self.active_filter() {
-            Some(query) => haystack.to_lowercase().contains(&query.to_lowercase()),
-            None => true,
+    /// Rebuild the filtered indices if the data or filter changed since the
+    /// last lookup.
+    fn refresh_visible(&self) {
+        let filter = self.active_filter();
+        let revision = self.data_revision;
+        let mut visible = self.visible.borrow_mut();
+        if !visible.matches(revision, filter) {
+            visible.rebuild(&self.data, filter, revision);
         }
     }
 
     #[must_use]
     pub fn visible_networks(&self) -> Vec<&WifiNetwork> {
-        self.data
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
             .networks
             .iter()
-            .filter(|network| {
-                self.matches_filter(&format!(
-                    "{} {} {}",
-                    network.ssid,
-                    network.security.label(),
-                    network.interface
-                ))
-            })
+            .map(|&index| &self.data.networks[index])
             .collect()
     }
 
     #[must_use]
     pub fn visible_ethernet(&self) -> Vec<&Device> {
-        self.data
-            .ethernet_devices()
-            .into_iter()
-            .filter(|device| {
-                self.matches_filter(&format!("{} {}", device.interface, device.state.label()))
-            })
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
+            .ethernet
+            .iter()
+            .map(|&index| &self.data.devices[index])
             .collect()
     }
 
     #[must_use]
     pub fn visible_vpns(&self) -> Vec<&VpnProfile> {
-        self.data
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
             .vpns
             .iter()
-            .filter(|vpn| self.matches_filter(&format!("{} {}", vpn.id, vpn.provider)))
+            .map(|&index| &self.data.vpns[index])
             .collect()
     }
 
     #[must_use]
     pub fn visible_saved(&self) -> Vec<&SavedProfile> {
-        self.data
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
             .saved
             .iter()
-            .filter(|profile| {
-                self.matches_filter(&format!(
-                    "{} {} {}",
-                    profile.id,
-                    profile.kind.label(),
-                    profile.uuid
-                ))
-            })
+            .map(|&index| &self.data.saved[index])
             .collect()
     }
 
@@ -1714,22 +1818,28 @@ impl App {
         self.data.devices.iter().collect()
     }
 
+    fn visible_len(&self, tab: Tab) -> usize {
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        match tab {
+            Tab::Wifi => visible.networks.len(),
+            Tab::Ethernet => visible.ethernet.len(),
+            Tab::Vpn => visible.vpns.len(),
+            Tab::Saved => visible.saved.len(),
+        }
+    }
+
     /// Number of rows in the current tab's list after filtering.
     #[must_use]
     pub fn current_list_len(&self) -> usize {
-        match self.nav.tab() {
-            Tab::Wifi => self.visible_networks().len(),
-            Tab::Ethernet => self.visible_ethernet().len(),
-            Tab::Vpn => self.visible_vpns().len(),
-            Tab::Saved => self.visible_saved().len(),
-        }
+        self.visible_len(self.nav.tab())
     }
 
     /// Number of rows in the focused pane.
     #[must_use]
     pub fn current_pane_len(&self) -> usize {
         match self.nav.pane() {
-            Pane::Devices => self.visible_devices().len(),
+            Pane::Devices => self.data.devices.len(),
             Pane::List => self.current_list_len(),
         }
     }
@@ -1744,19 +1854,39 @@ impl App {
     }
 
     fn selected_network(&self) -> Option<&WifiNetwork> {
-        self.visible_networks().get(self.nav.current()).copied()
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
+            .networks
+            .get(self.nav.current())
+            .map(|&index| &self.data.networks[index])
     }
 
     fn selected_ethernet(&self) -> Option<&Device> {
-        self.visible_ethernet().get(self.nav.current()).copied()
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
+            .ethernet
+            .get(self.nav.current())
+            .map(|&index| &self.data.devices[index])
     }
 
     fn selected_vpn(&self) -> Option<&VpnProfile> {
-        self.visible_vpns().get(self.nav.current()).copied()
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
+            .vpns
+            .get(self.nav.current())
+            .map(|&index| &self.data.vpns[index])
     }
 
     fn selected_saved(&self) -> Option<&SavedProfile> {
-        self.visible_saved().get(self.nav.current()).copied()
+        self.refresh_visible();
+        let visible = self.visible.borrow();
+        visible
+            .saved
+            .get(self.nav.current())
+            .map(|&index| &self.data.saved[index])
     }
 
     fn selected_is_active(&self) -> bool {

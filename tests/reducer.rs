@@ -29,6 +29,7 @@ use common::{
     HOME, OFFICE, VPN, app, app_with_agent_owned_office, app_with_ask_every_time_office,
     select_saved, select_wifi,
 };
+use nmru::state::nav::Tab;
 
 fn now() -> Instant {
     Instant::now()
@@ -1728,4 +1729,179 @@ fn a_failed_openvpn_import_shows_the_error() {
         app.toasts().iter().last().map(|toast| toast.text()),
         Some("Import failed: nmcli said no")
     );
+}
+
+/// The old per-call filtering, kept independent of the cache under test.
+fn naive_labels(app: &App, tab: Tab) -> Vec<String> {
+    let query = app.active_filter().map(str::to_lowercase);
+    let matches = |text: String| {
+        query
+            .as_ref()
+            .is_none_or(|query| text.to_lowercase().contains(query))
+    };
+    match tab {
+        Tab::Wifi => app
+            .data()
+            .networks
+            .iter()
+            .filter(|network| {
+                matches(format!(
+                    "{} {} {}",
+                    network.ssid,
+                    network.security.label(),
+                    network.interface
+                ))
+            })
+            .map(|network| network.ssid.clone())
+            .collect(),
+        Tab::Ethernet => app
+            .data()
+            .ethernet_devices()
+            .into_iter()
+            .filter(|device| matches(format!("{} {}", device.interface, device.state.label())))
+            .map(|device| device.interface.clone())
+            .collect(),
+        Tab::Vpn => app
+            .data()
+            .vpns
+            .iter()
+            .filter(|vpn| matches(format!("{} {}", vpn.id, vpn.provider)))
+            .map(|vpn| vpn.id.clone())
+            .collect(),
+        Tab::Saved => app
+            .data()
+            .saved
+            .iter()
+            .filter(|profile| {
+                matches(format!(
+                    "{} {} {}",
+                    profile.id,
+                    profile.kind.label(),
+                    profile.uuid
+                ))
+            })
+            .map(|profile| profile.id.clone())
+            .collect(),
+    }
+}
+
+fn cached_labels(app: &App, tab: Tab) -> Vec<String> {
+    match tab {
+        Tab::Wifi => app
+            .visible_networks()
+            .into_iter()
+            .map(|network| network.ssid.clone())
+            .collect(),
+        Tab::Ethernet => app
+            .visible_ethernet()
+            .into_iter()
+            .map(|device| device.interface.clone())
+            .collect(),
+        Tab::Vpn => app
+            .visible_vpns()
+            .into_iter()
+            .map(|vpn| vpn.id.clone())
+            .collect(),
+        Tab::Saved => app
+            .visible_saved()
+            .into_iter()
+            .map(|profile| profile.id.clone())
+            .collect(),
+    }
+}
+
+fn assert_visible_matches_naive(app: &App, context: &str) {
+    for tab in Tab::ALL {
+        assert_eq!(
+            cached_labels(app, tab),
+            naive_labels(app, tab),
+            "{context}: {tab:?}"
+        );
+    }
+}
+
+#[test]
+fn visible_lists_match_naive_filtering_across_updates_filters_and_tabs() {
+    let mut app = app();
+    assert_visible_matches_naive(&app, "initial");
+
+    app.handle_backend_event(BackendEvent::Snapshot(Box::new(common::snapshot())), now());
+    assert_visible_matches_naive(&app, "after snapshot");
+
+    app.dispatch(Action::Filter, now());
+    for character in "HoMe".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    assert_visible_matches_naive(&app, "mixed-case filter");
+    app.dispatch(Action::Enter, now());
+    assert_visible_matches_naive(&app, "accepted filter");
+
+    for tab in Tab::ALL {
+        app.dispatch(Action::SetTab(tab.index()), now());
+        assert_visible_matches_naive(&app, "after tab change");
+    }
+
+    app.dispatch(Action::Escape, now());
+    assert_visible_matches_naive(&app, "empty filter");
+
+    app.dispatch(Action::Filter, now());
+    for character in "zzz-no-match".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    assert_visible_matches_naive(&app, "no match");
+}
+
+#[test]
+fn visible_cache_rebuilds_when_data_changes_under_the_same_filter() {
+    let mut app = app();
+    app.dispatch(Action::Filter, now());
+    for character in "wlan0".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    app.dispatch(Action::Enter, now());
+
+    let before = app.visible_networks().len();
+    assert!(before > 2, "fixture should have several matching networks");
+
+    let mut snapshot = common::snapshot();
+    snapshot.networks.truncate(2);
+    app.handle_backend_event(BackendEvent::Snapshot(Box::new(snapshot)), now());
+
+    assert_eq!(app.visible_networks().len(), 2);
+    assert_visible_matches_naive(&app, "after snapshot under unchanged filter");
+}
+
+#[test]
+fn idle_tick_does_not_request_a_redraw() {
+    let mut app = app();
+    let tick = app.tick(now());
+    assert!(!tick.redraw);
+}
+
+#[test]
+fn tick_with_a_live_toast_requests_a_redraw() {
+    let mut app = app();
+    let start = now();
+    app.show_startup_warnings(&["heads up".into()], start);
+
+    let tick = app.tick(start + Duration::from_millis(250));
+    assert!(tick.redraw);
+}
+
+#[test]
+fn tick_during_a_connect_requests_a_redraw() {
+    let mut app = app();
+    select_wifi(&mut app, "neighbours");
+    app.dispatch(Action::Enter, now());
+    for character in "secret".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    app.dispatch(Action::Enter, now());
+    assert!(matches!(
+        app.mode(),
+        Mode::Connect(ConnectFlow::InFlight(_))
+    ));
+
+    let tick = app.tick(now() + Duration::from_millis(250));
+    assert!(tick.redraw);
 }
