@@ -111,14 +111,27 @@ impl fmt::Debug for RedactedValue<'_> {
 }
 
 fn is_secret_key(section: &str, key: &str) -> bool {
-    matches!(
-        (section, key),
-        (WIREGUARD, "private-key" | "preshared-key")
-            | (WIRELESS_SECURITY, "psk")
-            | (EAP_1X, "password" | "private-key-password")
-            | (VPN, "secrets")
-    )
+    match section {
+        WIREGUARD => matches!(key, "private-key" | "preshared-key"),
+        WIRELESS_SECURITY => key == "psk",
+        EAP_1X => EAP_SECRET_KEYS.contains(&key),
+        VPN => key == "secrets",
+        _ => false,
+    }
 }
+
+/// Every secret the `802-1x` setting may carry, each with a `<key>-flags` twin.
+const EAP_SECRET_KEYS: [&str; 9] = [
+    "password",
+    "password-raw",
+    "pin",
+    "private-key-password",
+    "phase2-private-key-password",
+    "ca-cert-password",
+    "client-cert-password",
+    "phase2-ca-cert-password",
+    "phase2-client-cert-password",
+];
 
 const CONNECTION: &str = "connection";
 const WIRELESS: &str = "802-11-wireless";
@@ -255,7 +268,7 @@ pub struct ProfileSettings {
     pub connection: ConnectionSettings,
     pub wireless: Option<WirelessSettings>,
     pub security: Option<WirelessSecurity>,
-    pub eap: Option<EapSettings>,
+    pub eap: Option<EapSection>,
     pub ethernet: Option<EthernetSettings>,
     pub wireguard: Option<WireguardSettings>,
     /// The `vpn` section, only for the NetworkManager-openvpn plugin.
@@ -399,118 +412,352 @@ pub struct WirelessSecurity {
     pub psk_flags: PskFlags,
 }
 
-/// The `802-1x` section of an enterprise Wi-Fi profile (secrets excluded).
+/// The `802-1x` section of an enterprise Wi-Fi profile.
 ///
-/// Only PEAP and TTLS are editable in this version.  Any other `eap` value, a
-/// list, or a missing value is kept as [`EapMethod::Other`] and the whole
-/// section stays read-only.
+/// A section whose `eap` value or inner method nmru does not model is kept
+/// whole as [`EapSection::ReadOnly`] and is never rewritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EapSection {
+    Editable(EapSettings),
+    ReadOnly { label: String },
+}
+
+impl EapSection {
+    /// The editable settings, when the section can be edited.
+    #[must_use]
+    pub fn editable(&self) -> Option<&EapSettings> {
+        match self {
+            Self::Editable(settings) => Some(settings),
+            Self::ReadOnly { .. } => None,
+        }
+    }
+
+    /// The mutable editable settings, when the section can be edited.
+    #[must_use]
+    pub fn editable_mut(&mut self) -> Option<&mut EapSettings> {
+        match self {
+            Self::Editable(settings) => Some(settings),
+            Self::ReadOnly { .. } => None,
+        }
+    }
+
+    /// Whether the section can be edited.
+    #[must_use]
+    pub fn is_editable(&self) -> bool {
+        matches!(self, Self::Editable(_))
+    }
+
+    /// The raw `eap` value shown for a read-only section.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Editable(settings) => settings.method.label(),
+            Self::ReadOnly { label } => label,
+        }
+    }
+}
+
+/// The editable part of an `802-1x` section (secrets excluded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EapSettings {
-    /// `eap`; the outer EAP method.
+    /// `eap`; the outer EAP method and its inner method.
     pub method: EapMethod,
-    /// `phase2-auth`; an inner authentication method.
-    pub phase2_auth: String,
     /// `identity`; the user name.
     pub identity: String,
     /// `anonymous-identity`; the outer identity, if any.
     pub anonymous_identity: Option<String>,
     /// `domain-suffix-match`; the expected server-certificate domain.
     pub domain_suffix_match: Option<String>,
-    /// `ca-cert` / `system-ca-certs` and the server-certificate check.
+    /// `domain-match`; an exact-domain list. Shown read-only and preserved.
+    pub domain_match: Option<String>,
+    /// `altsubject-matches`; alternative certificate names. Preserved.
+    pub altsubject_matches: Vec<String>,
+    /// `ca-cert` / `system-ca-certs` / `ca-path` and the server check.
     pub ca: CaMode,
     /// `password-flags`; where NetworkManager keeps the password.
     pub password_flags: PskFlags,
 }
 
-impl EapSettings {
-    /// Whether this profile's method can be edited.
-    #[must_use]
-    pub fn is_editable(&self) -> bool {
-        matches!(self.method, EapMethod::Peap | EapMethod::Ttls)
-    }
-}
-
 impl Default for EapSettings {
     fn default() -> Self {
         Self {
-            method: EapMethod::Peap,
-            phase2_auth: EapMethod::Peap.default_phase2().to_owned(),
+            method: EapMethod::default(),
             identity: String::new(),
             anonymous_identity: None,
             domain_suffix_match: None,
+            domain_match: None,
+            altsubject_matches: Vec::new(),
             ca: CaMode::None,
             password_flags: PskFlags::default(),
         }
     }
 }
 
-/// The outer EAP method of an enterprise profile.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The outer EAP method of an enterprise profile, with its inner method.
+///
+/// The variant carries the inner method so a profile can never be edited into
+/// a combination NetworkManager rejects (for example PEAP with MSCHAPv1).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EapMethod {
-    #[default]
-    Peap,
-    Ttls,
-    /// Any other `eap` value, a list of values, or a missing value.
-    Other(String),
+    Peap(PeapInner),
+    Ttls(TtlsInner),
+}
+
+impl Default for EapMethod {
+    fn default() -> Self {
+        Self::Peap(PeapInner::Mschapv2)
+    }
 }
 
 impl EapMethod {
-    /// The method's `eap` string; `None` for an unsupported value.
+    /// The method's `eap` string.
     #[must_use]
-    pub fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Peap => Some("peap"),
-            Self::Ttls => Some("ttls"),
-            Self::Other(_) => None,
+            Self::Peap(_) => "peap",
+            Self::Ttls(_) => "ttls",
         }
     }
 
     /// Short user-facing label.
     #[must_use]
-    pub fn label(&self) -> &str {
+    pub fn label(&self) -> &'static str {
         match self {
-            Self::Peap => "PEAP",
-            Self::Ttls => "TTLS",
-            Self::Other(value) if value.is_empty() => "(missing)",
-            Self::Other(value) => value,
+            Self::Peap(_) => "PEAP",
+            Self::Ttls(_) => "TTLS",
         }
     }
 
-    /// The inner methods NetworkManager accepts for this outer method.
+    /// The inner method used when the user switches to this outer method.
     #[must_use]
-    pub fn phase2_methods(&self) -> &'static [&'static str] {
+    pub fn default_inner(&self) -> Self {
         match self {
-            Self::Peap => &["mschapv2", "mschap", "gtc", "md5"],
-            Self::Ttls => &["pap", "chap", "mschapv2", "mschap"],
-            Self::Other(_) => &[],
+            Self::Peap(_) => Self::Peap(PeapInner::Mschapv2),
+            Self::Ttls(_) => Self::Ttls(TtlsInner::NonEap(NonEapInner::Pap)),
         }
     }
 
-    /// The inner method used when the profile does not name one.
+    /// The inner methods the form offers, as labels and form values.
     #[must_use]
-    pub fn default_phase2(&self) -> &'static str {
+    pub fn inner_choices(&self) -> &'static [InnerChoice] {
         match self {
-            Self::Ttls => "pap",
-            _ => "mschapv2",
+            Self::Peap(PeapInner::Unset) => &PEAP_CHOICES_UNSET,
+            Self::Peap(_) => &PEAP_CHOICES,
+            Self::Ttls(TtlsInner::Unset) => &TTLS_CHOICES_UNSET,
+            Self::Ttls(_) => &TTLS_CHOICES,
         }
     }
 
-    /// Parse an `eap` value.
+    /// The form value of the current inner method.
     #[must_use]
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "peap" => Self::Peap,
-            "ttls" => Self::Ttls,
-            other => Self::Other(other.to_owned()),
+    pub fn inner_value(&self) -> &'static str {
+        match self {
+            Self::Peap(PeapInner::Unset) | Self::Ttls(TtlsInner::Unset) => "",
+            Self::Peap(PeapInner::Mschapv2) => "auth:mschapv2",
+            Self::Peap(PeapInner::Gtc) => "auth:gtc",
+            Self::Peap(PeapInner::Md5) => "auth:md5",
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Pap)) => "auth:pap",
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Chap)) => "auth:chap",
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Mschap)) => "auth:mschap",
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Mschapv2)) => "auth:mschapv2",
+            Self::Ttls(TtlsInner::Eap(TtlsEapInner::Mschapv2)) => "autheap:mschapv2",
+            Self::Ttls(TtlsInner::Eap(TtlsEapInner::Md5)) => "autheap:md5",
+            Self::Ttls(TtlsInner::Eap(TtlsEapInner::Gtc)) => "autheap:gtc",
         }
     }
 
-    /// Whether `phase2_auth` is valid for this method.
+    /// A copy with the inner method named by a form value.
     #[must_use]
-    pub fn accepts_phase2(&self, phase2_auth: &str) -> bool {
-        self.phase2_methods().contains(&phase2_auth)
+    pub fn with_inner_value(&self, value: &str) -> Self {
+        match self {
+            Self::Peap(_) => Self::Peap(match value {
+                "auth:mschapv2" => PeapInner::Mschapv2,
+                "auth:gtc" => PeapInner::Gtc,
+                "auth:md5" => PeapInner::Md5,
+                _ => PeapInner::Unset,
+            }),
+            Self::Ttls(_) => Self::Ttls(match value {
+                "auth:pap" => TtlsInner::NonEap(NonEapInner::Pap),
+                "auth:chap" => TtlsInner::NonEap(NonEapInner::Chap),
+                "auth:mschap" => TtlsInner::NonEap(NonEapInner::Mschap),
+                "auth:mschapv2" => TtlsInner::NonEap(NonEapInner::Mschapv2),
+                "autheap:mschapv2" => TtlsInner::Eap(TtlsEapInner::Mschapv2),
+                "autheap:md5" => TtlsInner::Eap(TtlsEapInner::Md5),
+                "autheap:gtc" => TtlsInner::Eap(TtlsEapInner::Gtc),
+                _ => TtlsInner::Unset,
+            }),
+        }
+    }
+
+    /// The inner setting this method writes, and its NetworkManager value.
+    ///
+    /// `None` for an unset inner method: it is then left unwritten.
+    #[must_use]
+    pub fn inner_setting(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Peap(PeapInner::Unset) | Self::Ttls(TtlsInner::Unset) => None,
+            Self::Peap(PeapInner::Mschapv2) => Some(("phase2-auth", "mschapv2")),
+            Self::Peap(PeapInner::Gtc) => Some(("phase2-auth", "gtc")),
+            Self::Peap(PeapInner::Md5) => Some(("phase2-auth", "md5")),
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Pap)) => Some(("phase2-auth", "pap")),
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Chap)) => Some(("phase2-auth", "chap")),
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Mschap)) => Some(("phase2-auth", "mschap")),
+            Self::Ttls(TtlsInner::NonEap(NonEapInner::Mschapv2)) => {
+                Some(("phase2-auth", "mschapv2"))
+            }
+            Self::Ttls(TtlsInner::Eap(TtlsEapInner::Mschapv2)) => {
+                Some(("phase2-autheap", "mschapv2"))
+            }
+            Self::Ttls(TtlsInner::Eap(TtlsEapInner::Md5)) => Some(("phase2-autheap", "md5")),
+            Self::Ttls(TtlsInner::Eap(TtlsEapInner::Gtc)) => Some(("phase2-autheap", "gtc")),
+        }
     }
 }
+
+/// The inner method of a PEAP profile (`phase2-auth`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeapInner {
+    /// No `phase2-auth` key: NM's default applies until the user picks one.
+    Unset,
+    Mschapv2,
+    Gtc,
+    Md5,
+}
+
+/// The inner method of a TTLS profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TtlsInner {
+    /// Neither `phase2-auth` nor `phase2-autheap` is set.
+    Unset,
+    /// `phase2-auth`; a non-EAP inner method.
+    NonEap(NonEapInner),
+    /// `phase2-autheap`; an EAP inner method.
+    Eap(TtlsEapInner),
+}
+
+/// A TTLS `phase2-auth` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonEapInner {
+    Pap,
+    Chap,
+    Mschap,
+    Mschapv2,
+}
+
+/// A TTLS `phase2-autheap` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TtlsEapInner {
+    Mschapv2,
+    Md5,
+    Gtc,
+}
+
+/// One inner-method entry in the form: label and encoded form value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InnerChoice {
+    pub label: &'static str,
+    pub value: &'static str,
+}
+
+const PEAP_CHOICES: [InnerChoice; 3] = [
+    InnerChoice {
+        label: "MSCHAPv2",
+        value: "auth:mschapv2",
+    },
+    InnerChoice {
+        label: "GTC",
+        value: "auth:gtc",
+    },
+    InnerChoice {
+        label: "MD5",
+        value: "auth:md5",
+    },
+];
+
+const PEAP_CHOICES_UNSET: [InnerChoice; 4] = [
+    InnerChoice {
+        label: "(not set)",
+        value: "",
+    },
+    InnerChoice {
+        label: "MSCHAPv2",
+        value: "auth:mschapv2",
+    },
+    InnerChoice {
+        label: "GTC",
+        value: "auth:gtc",
+    },
+    InnerChoice {
+        label: "MD5",
+        value: "auth:md5",
+    },
+];
+
+const TTLS_CHOICES: [InnerChoice; 7] = [
+    InnerChoice {
+        label: "PAP",
+        value: "auth:pap",
+    },
+    InnerChoice {
+        label: "CHAP",
+        value: "auth:chap",
+    },
+    InnerChoice {
+        label: "MSCHAP",
+        value: "auth:mschap",
+    },
+    InnerChoice {
+        label: "MSCHAPv2 (no EAP)",
+        value: "auth:mschapv2",
+    },
+    InnerChoice {
+        label: "MSCHAPv2",
+        value: "autheap:mschapv2",
+    },
+    InnerChoice {
+        label: "MD5",
+        value: "autheap:md5",
+    },
+    InnerChoice {
+        label: "GTC",
+        value: "autheap:gtc",
+    },
+];
+
+const TTLS_CHOICES_UNSET: [InnerChoice; 8] = [
+    InnerChoice {
+        label: "(not set)",
+        value: "",
+    },
+    InnerChoice {
+        label: "PAP",
+        value: "auth:pap",
+    },
+    InnerChoice {
+        label: "CHAP",
+        value: "auth:chap",
+    },
+    InnerChoice {
+        label: "MSCHAP",
+        value: "auth:mschap",
+    },
+    InnerChoice {
+        label: "MSCHAPv2 (no EAP)",
+        value: "auth:mschapv2",
+    },
+    InnerChoice {
+        label: "MSCHAPv2",
+        value: "autheap:mschapv2",
+    },
+    InnerChoice {
+        label: "MD5",
+        value: "autheap:md5",
+    },
+    InnerChoice {
+        label: "GTC",
+        value: "autheap:gtc",
+    },
+];
 
 /// How the server certificate is verified.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -524,6 +771,9 @@ pub enum CaMode {
     File(String),
     /// Any other `ca-cert` value, for example a `data:` blob; read-only.
     Stored,
+    /// A CA combination nmru does not model (`ca-path`, `system-ca-certs`
+    /// together with `ca-cert`, or `phase2-ca-*`); kept byte for byte.
+    Other,
 }
 
 /// The `802-11-wireless-security.key-mgmt` setting.
@@ -1381,40 +1631,88 @@ fn parse_security(
 fn parse_eap(
     section: &HashMap<String, OwnedValue>,
     warnings: &mut Vec<ParseWarning>,
-) -> EapSettings {
-    let method = match take::<Vec<String>>(section, EAP_1X, "eap", warnings).as_deref() {
-        Some([value]) => EapMethod::parse(value),
-        Some(values) => EapMethod::Other(values.join(", ")),
-        None => EapMethod::Other(String::new()),
+) -> EapSection {
+    let eap = take::<Vec<String>>(section, EAP_1X, "eap", warnings);
+    let label = match eap.as_deref() {
+        Some([value]) => value.clone(),
+        Some(values) if !values.is_empty() => values.join(", "),
+        _ => "(missing)".to_owned(),
     };
-    let phase2_auth = take::<String>(section, EAP_1X, "phase2-auth", warnings)
-        .unwrap_or_else(|| method.default_phase2().to_owned());
+    let outer = match eap.as_deref() {
+        Some([value]) if value == "peap" => EapMethod::Peap(PeapInner::Unset),
+        Some([value]) if value == "ttls" => EapMethod::Ttls(TtlsInner::Unset),
+        _ => return EapSection::ReadOnly { label },
+    };
+
+    let phase2_auth = take::<String>(section, EAP_1X, "phase2-auth", warnings);
+    let phase2_autheap = take::<String>(section, EAP_1X, "phase2-autheap", warnings);
+    let method = match &outer {
+        // PEAP only has `phase2-auth`; both keys together are invalid for NM.
+        EapMethod::Peap(_) => match (phase2_auth.as_deref(), phase2_autheap.as_deref()) {
+            (None, None) => EapMethod::Peap(PeapInner::Unset),
+            (Some("mschapv2"), None) => EapMethod::Peap(PeapInner::Mschapv2),
+            (Some("gtc"), None) => EapMethod::Peap(PeapInner::Gtc),
+            (Some("md5"), None) => EapMethod::Peap(PeapInner::Md5),
+            _ => return EapSection::ReadOnly { label },
+        },
+        EapMethod::Ttls(_) => match (phase2_auth.as_deref(), phase2_autheap.as_deref()) {
+            (None, None) => EapMethod::Ttls(TtlsInner::Unset),
+            (Some("pap"), None) => EapMethod::Ttls(TtlsInner::NonEap(NonEapInner::Pap)),
+            (Some("chap"), None) => EapMethod::Ttls(TtlsInner::NonEap(NonEapInner::Chap)),
+            (Some("mschap"), None) => EapMethod::Ttls(TtlsInner::NonEap(NonEapInner::Mschap)),
+            (Some("mschapv2"), None) => EapMethod::Ttls(TtlsInner::NonEap(NonEapInner::Mschapv2)),
+            (None, Some("mschapv2")) => EapMethod::Ttls(TtlsInner::Eap(TtlsEapInner::Mschapv2)),
+            (None, Some("md5")) => EapMethod::Ttls(TtlsInner::Eap(TtlsEapInner::Md5)),
+            (None, Some("gtc")) => EapMethod::Ttls(TtlsInner::Eap(TtlsEapInner::Gtc)),
+            _ => return EapSection::ReadOnly { label },
+        },
+    };
+
     let identity = take::<String>(section, EAP_1X, "identity", warnings).unwrap_or_default();
     let anonymous_identity = take::<String>(section, EAP_1X, "anonymous-identity", warnings)
         .filter(|value| !value.is_empty());
     let domain_suffix_match = take::<String>(section, EAP_1X, "domain-suffix-match", warnings)
         .filter(|value| !value.is_empty());
+    let domain_match =
+        take::<String>(section, EAP_1X, "domain-match", warnings).filter(|value| !value.is_empty());
+    let altsubject_matches =
+        take::<Vec<String>>(section, EAP_1X, "altsubject-matches", warnings).unwrap_or_default();
     let password_flags = take::<u32>(section, EAP_1X, "password-flags", warnings)
         .map(PskFlags::from_bits)
         .unwrap_or_default();
-    let system_ca_certs =
-        take::<bool>(section, EAP_1X, "system-ca-certs", warnings).unwrap_or(false);
-    let ca = if system_ca_certs {
-        CaMode::System
-    } else {
-        take::<Vec<u8>>(section, EAP_1X, "ca-cert", warnings)
-            .map(|bytes| parse_ca(&bytes))
-            .unwrap_or_default()
-    };
-    EapSettings {
+    let ca = parse_ca_mode(section, warnings);
+    EapSection::Editable(EapSettings {
         method,
-        phase2_auth,
         identity,
         anonymous_identity,
         domain_suffix_match,
+        domain_match,
+        altsubject_matches,
         ca,
         password_flags,
+    })
+}
+
+/// Interpret the CA keys as one of the three editable modes, or [`CaMode::Other`].
+///
+/// `ca-path`, `phase2-ca-*`, and `system-ca-certs` together with `ca-cert` are
+/// combinations the editor cannot represent without dropping a key.
+fn parse_ca_mode(
+    section: &HashMap<String, OwnedValue>,
+    warnings: &mut Vec<ParseWarning>,
+) -> CaMode {
+    let system_ca_certs =
+        take::<bool>(section, EAP_1X, "system-ca-certs", warnings).unwrap_or(false);
+    let ca_cert = take::<Vec<u8>>(section, EAP_1X, "ca-cert", warnings);
+    let has_ca_path = section.contains_key("ca-path");
+    let has_phase2_ca = section.keys().any(|key| key.starts_with("phase2-ca"));
+    if has_ca_path || has_phase2_ca || (system_ca_certs && ca_cert.is_some()) {
+        return CaMode::Other;
     }
+    if system_ca_certs {
+        return CaMode::System;
+    }
+    ca_cert.map_or_else(CaMode::default, |bytes| parse_ca(&bytes))
 }
 
 /// Interpret `802-1x.ca-cert`: a `file://` path, or any other blob.
@@ -2213,41 +2511,24 @@ fn security_mode(security: Option<&WirelessSecurity>) -> SecurityMode {
 }
 
 /// Validate the editable 802.1X settings.
+///
+/// The inner method is part of [`EapMethod`], so an invalid combination is
+/// unrepresentable and needs no runtime check.
 fn validate_eap(
     errors: &mut Vec<FieldError>,
-    before: Option<&EapSettings>,
-    after: Option<&EapSettings>,
+    before: Option<&EapSection>,
+    after: Option<&EapSection>,
     edit: Option<&SecurityEdit>,
 ) {
-    let Some(after) = after else {
+    let Some(EapSection::Editable(after)) = after else {
         return;
     };
-    // An unsupported method keeps the whole section untouched.
-    if !after.is_editable() {
-        return;
-    }
 
     if after.identity.trim().is_empty() {
         errors.push(FieldError::new(
             "802-1x.identity",
             "identity cannot be empty",
         ));
-    }
-
-    if !after.method.accepts_phase2(&after.phase2_auth) {
-        // A value nmru does not know is left alone when it has not changed.
-        let unchanged = before.is_some_and(|before| {
-            before.method == after.method && before.phase2_auth == after.phase2_auth
-        });
-        if !unchanged {
-            errors.push(FieldError::new(
-                "802-1x.phase2-auth",
-                format!(
-                    "phase 2 must be one of: {}",
-                    after.method.phase2_methods().join(", ")
-                ),
-            ));
-        }
     }
 
     if let CaMode::File(path) = &after.ca {
@@ -2366,14 +2647,20 @@ pub fn edit_to_map(
         settings.security.as_ref(),
         after.security(),
     );
-    diff_eap(
-        &mut map,
-        before.eap.as_ref(),
-        settings.eap.as_ref(),
-        after
-            .security()
-            .and_then(|edit| edit.new_eap_password.as_ref()),
-    );
+    // A read-only 802.1x section is never diffed: its raw keys stay in the
+    // original map untouched.
+    if !matches!(before.eap.as_ref(), Some(EapSection::ReadOnly { .. }))
+        && !matches!(settings.eap.as_ref(), Some(EapSection::ReadOnly { .. }))
+    {
+        diff_eap(
+            &mut map,
+            before.eap.as_ref().and_then(EapSection::editable),
+            settings.eap.as_ref().and_then(EapSection::editable),
+            after
+                .security()
+                .and_then(|edit| edit.new_eap_password.as_ref()),
+        );
+    }
     diff_ethernet(
         &mut map,
         before.ethernet.as_ref(),
@@ -2548,16 +2835,13 @@ fn diff_security(
 
 /// Diff the `802-1x` section of an enterprise profile.
 ///
-/// A method nmru does not model leaves the whole section byte-for-byte alone.
+/// The caller passes only editable sections; a read-only one is never diffed.
 fn diff_eap(
     map: &mut RawSettings,
     before: Option<&EapSettings>,
     after: Option<&EapSettings>,
     new_password: Option<&Secret>,
 ) {
-    if before.is_some_and(|eap| !eap.is_editable()) || after.is_some_and(|eap| !eap.is_editable()) {
-        return;
-    }
     let Some(after) = after else {
         if before.is_some() {
             map.remove(EAP_1X);
@@ -2566,13 +2850,32 @@ fn diff_eap(
     };
 
     let is_new = before.is_none();
-    if (is_new || before.map(|eap| &eap.method) != Some(&after.method))
-        && let Some(method) = after.method.as_str()
-    {
-        write_scalar(map, EAP_1X, "eap", Some(owned_string_list(&[method])));
+    let method_changed = is_new || before.map(|eap| &eap.method) != Some(&after.method);
+    if is_new || before.map(|eap| eap.method.as_str()) != Some(after.method.as_str()) {
+        write_scalar(
+            map,
+            EAP_1X,
+            "eap",
+            Some(owned_string_list(&[after.method.as_str()])),
+        );
     }
-    if is_new || before.map(|eap| eap.phase2_auth.as_str()) != Some(after.phase2_auth.as_str()) {
-        write_string(map, EAP_1X, "phase2-auth", Some(after.phase2_auth.as_str()));
+    if method_changed {
+        match after.method.inner_setting() {
+            Some((key, value)) => {
+                write_string(map, EAP_1X, key, Some(value));
+                // NM rejects `phase2-auth` and `phase2-autheap` together.
+                let other = if key == "phase2-auth" {
+                    "phase2-autheap"
+                } else {
+                    "phase2-auth"
+                };
+                remove_key(map, EAP_1X, other);
+            }
+            None => {
+                remove_key(map, EAP_1X, "phase2-auth");
+                remove_key(map, EAP_1X, "phase2-autheap");
+            }
+        }
     }
     if is_new || before.map(|eap| eap.identity.as_str()) != Some(after.identity.as_str()) {
         write_string(map, EAP_1X, "identity", Some(after.identity.as_str()));
@@ -2635,8 +2938,8 @@ fn write_ca(map: &mut RawSettings, ca: &CaMode) {
             write_bytes(map, EAP_1X, "ca-cert", Some(&value));
             remove_key(map, EAP_1X, "system-ca-certs");
         }
-        // Unknown blobs are never rewritten.
-        CaMode::Stored => {}
+        // Unknown blobs and CA combinations are never rewritten.
+        CaMode::Stored | CaMode::Other => {}
     }
 }
 
@@ -3077,12 +3380,25 @@ pub fn merge_current_secrets(map: &mut RawSettings, setting: &str, current: &Raw
             }
         }
         EAP_1X => {
-            // `Update` replaces every secret of a setting, so keep all the
-            // stored 802.1X secrets the map does not write itself.
-            for (key, value) in current_section {
-                map_section
-                    .entry(key.clone())
-                    .or_insert_with(|| value.clone());
+            // `Update` replaces every secret of a setting. Keep a stored
+            // secret only when its flag still says system-owned (0): an
+            // agent-owned (1), not-saved (2) or not-required (4) secret must
+            // not be written back, including one the map already carries.
+            for key in EAP_SECRET_KEYS {
+                let flags_key = format!("{key}-flags");
+                let flags = map_section
+                    .get(&flags_key)
+                    .and_then(decode::<u32>)
+                    .unwrap_or(0);
+                if flags != 0 {
+                    map_section.remove(key);
+                    continue;
+                }
+                if !map_section.contains_key(key)
+                    && let Some(value) = current_section.get(key)
+                {
+                    map_section.insert(key.to_owned(), value.clone());
+                }
             }
         }
         VPN => {

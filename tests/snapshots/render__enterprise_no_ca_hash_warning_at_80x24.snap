@@ -1,0 +1,28 @@
+---
+source: tests/render.rs
+expression: "render(&app, 80, 24, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ ╭ New Wi-Fi profile ───────────────────────────────────────────────────────╮─╮
+│ │   Name                                                                   │󰄬│
+│ │   Interface                                                              │󰉉│
+│─│   Autoconnect           on                                               │ │
+│ │   Priority              0                                                │ │
+│ │── Wi-Fi ─────────────────────────────────────────────────────────────────│ │
+│ │   SSID                                                                   │ │
+│ │   Hidden                off                                              │ │
+│ │   Band                  auto                                             │ │
+│ │   BSSID                                                                  │ │
+│ │   MAC                                                                    │ │
+│ │   MTU                                                                    │ │
+│ │── Security ──────────────────────────────────────────────────────────────│ │
+│ │ • Mode                  WPA & WPA2 Enterprise                            │ │
+│ │── 802.1X ────────────────────────────────────────────────────────────────│ │
+│ │   EAP method            Protected EAP (PEAP)                             │ │
+│ │   Phase 2               MSCHAPv2                                         │ │
+│ │ • Identity              probe-user                                       │ │
+│ │   Anonymous identity                                                     │ │
+│ │   CA                    None (do not verify)                             │ │
+╰─│   Warn  no CA: an imitating network can capture a crackable password hash│─╯
+ N╰──────────────────────────────────────────────────────────────────────────╯
+ Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field

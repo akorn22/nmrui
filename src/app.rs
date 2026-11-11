@@ -18,7 +18,7 @@ use crate::nm::{
 };
 use crate::state::connect::{AttemptId, ConnectFlow, Flow, Remember, RetryOutcome, RetryPlan};
 use crate::state::data::NetworkData;
-use crate::state::form::{Existing, FieldKey, New, ProfileEditor};
+use crate::state::form::{EditorStyle, Existing, FieldKey, New, ProfileEditor};
 use crate::state::mode::{
     Browse, Chooser, ConfirmForget, ConnectionEditor, Details, EditorSubmission, Filter, Help,
     ImportPath, Mode,
@@ -798,8 +798,31 @@ impl App {
                 Ok(()) => self.toast(format!("Saved {name}"), ToastLevel::Success, now),
                 Err(error) => self.toast(format!("Save failed: {error}"), ToastLevel::Error, now),
             },
-            Operation::AddProfile { name } => match result {
-                Ok(()) => self.toast(format!("Created {name}"), ToastLevel::Success, now),
+            Operation::AddProfile {
+                name,
+                uuid,
+                connect,
+            } => match result {
+                Ok(()) => {
+                    self.toast(format!("Created {name}"), ToastLevel::Success, now);
+                    if let Some(connect) = connect {
+                        let target = Target::WifiProfile {
+                            uuid,
+                            interface: connect.interface,
+                        };
+                        let attempt = self.next_attempt();
+                        self.toast(format!("Connecting to {name}…"), ToastLevel::Info, now);
+                        self.mode = Mode::Connect(ConnectFlow::InFlight(Flow::start(
+                            target.clone(),
+                            attempt,
+                        )));
+                        return vec![Command::Activate {
+                            attempt,
+                            target,
+                            secret: None,
+                        }];
+                    }
+                }
                 Err(error) => self.toast(format!("Create failed: {error}"), ToastLevel::Error, now),
             },
             Operation::Cancel => {
@@ -1628,6 +1651,7 @@ impl App {
                     commands.push(Command::AddProfile {
                         map: save.map,
                         wallet: save.wallet,
+                        connect: save.connect,
                     });
                     self.toast(format!("Creating {name}…"), ToastLevel::Info, now);
                     return editor.into_mode();
@@ -1737,10 +1761,28 @@ impl App {
         if let Target::Wifi {
             ssid,
             security: crate::nm::SecurityKind::Enterprise,
+            interface,
             ..
         } = &target
         {
-            return Mode::NewProfileEditor(ProfileEditor::new_profile_enterprise(ssid, browse));
+            return Mode::NewProfileEditor(ProfileEditor::new_profile_enterprise(
+                ssid,
+                interface.clone(),
+                browse,
+            ));
+        }
+
+        if let Target::Wifi {
+            security: crate::nm::SecurityKind::Enterprise192,
+            ..
+        } = &target
+        {
+            self.toast(
+                "WPA3-Enterprise 192-bit (EAP-TLS) is not supported",
+                ToastLevel::Warning,
+                now,
+            );
+            return Mode::Browse(browse);
         }
 
         if let Target::Wifi { security, .. } = &target
@@ -2097,7 +2139,7 @@ impl App {
 /// Apply the form actions shared by the create and edit editors: field
 /// navigation and text/secret buffer editing. Returns whether the action was
 /// handled.
-fn apply_form_action<S>(editor: &mut ProfileEditor<S>, action: &Action) -> bool {
+fn apply_form_action<S: EditorStyle>(editor: &mut ProfileEditor<S>, action: &Action) -> bool {
     if editor.is_editing() {
         match action {
             Action::Enter => editor.commit_edit(),

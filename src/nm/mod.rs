@@ -88,6 +88,9 @@ pub enum SecurityKind {
     Wpa3,
     Wpa2Wpa3,
     Enterprise,
+    /// Only WPA3-Enterprise 192-bit (Suite-B) is advertised; NM needs
+    /// `wpa-eap-suite-b-192` and, in practice, EAP-TLS.
+    Enterprise192,
     Owe,
     /// The AP advertises privacy but no mechanism we can classify.
     Unknown,
@@ -109,6 +112,8 @@ impl SecurityKind {
             Self::Wpa2
         } else if features.owe || features.owe_transition_mode {
             Self::Owe
+        } else if features.eap_suite_b_192 && !features.eap {
+            Self::Enterprise192
         } else if features.eap || features.eap_suite_b_192 {
             Self::Enterprise
         } else if features.wep40 || features.wep104 {
@@ -130,6 +135,7 @@ impl SecurityKind {
             Self::Wpa3 => "WPA3",
             Self::Wpa2Wpa3 => "WPA2/3",
             Self::Enterprise => "802.1X",
+            Self::Enterprise192 => "802.1X-192",
             Self::Owe => "OWE",
             Self::Unknown => "unknown",
         }
@@ -659,7 +665,7 @@ pub trait NetworkBackend: Send + Sync + 'static {
     fn add_profile(
         &self,
         settings: RawSettings,
-    ) -> impl Future<Output = Result<(), AppError>> + Send + '_;
+    ) -> impl Future<Output = Result<Uuid, AppError>> + Send + '_;
 
     fn events(&self) -> impl Future<Output = Result<BackendEvents, AppError>> + Send + '_;
 }
@@ -680,6 +686,7 @@ mod tests {
         assert_eq!(SecurityKind::Wpa2.label(), "WPA2");
         assert_eq!(SecurityKind::Wpa2Wpa3.label(), "WPA2/3");
         assert_eq!(SecurityKind::Enterprise.label(), "802.1X");
+        assert_eq!(SecurityKind::Enterprise192.label(), "802.1X-192");
         assert_eq!(SecurityKind::Unknown.label(), "unknown");
 
         assert!(!SecurityKind::Open.needs_password());
@@ -689,6 +696,7 @@ mod tests {
         assert!(SecurityKind::Open.is_supported());
         assert!(SecurityKind::Wpa3.is_supported());
         assert!(!SecurityKind::Enterprise.is_supported());
+        assert!(!SecurityKind::Enterprise192.is_supported());
         assert!(!SecurityKind::Wep.is_supported());
         assert!(!SecurityKind::Owe.is_supported());
         assert!(!SecurityKind::Unknown.is_supported());
@@ -774,6 +782,23 @@ mod tests {
         eap.privacy = true;
         eap.eap = true;
         assert_eq!(SecurityKind::from_features(&eap), SecurityKind::Enterprise);
+
+        let mut suite_b = features();
+        suite_b.privacy = true;
+        suite_b.eap_suite_b_192 = true;
+        assert_eq!(
+            SecurityKind::from_features(&suite_b),
+            SecurityKind::Enterprise192
+        );
+
+        let mut mixed_enterprise = features();
+        mixed_enterprise.privacy = true;
+        mixed_enterprise.eap = true;
+        mixed_enterprise.eap_suite_b_192 = true;
+        assert_eq!(
+            SecurityKind::from_features(&mixed_enterprise),
+            SecurityKind::Enterprise
+        );
 
         let mut owe = features();
         owe.owe = true;

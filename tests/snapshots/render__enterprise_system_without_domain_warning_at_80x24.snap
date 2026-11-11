@@ -1,0 +1,28 @@
+---
+source: tests/render.rs
+expression: "render(&app, 80, 24, false)"
+---
+  󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
+╭ ╭ New Wi-Fi profile ───────────────────────────────────────────────────────╮─╮
+│ │   Interface                                                              │󰄬│
+│ │   Autoconnect           on                                               │󰉉│
+│─│   Priority              0                                                │ │
+│ │── Wi-Fi ─────────────────────────────────────────────────────────────────│ │
+│ │   SSID                                                                   │ │
+│ │   Hidden                off                                              │ │
+│ │   Band                  auto                                             │ │
+│ │   BSSID                                                                  │ │
+│ │   MAC                                                                    │ │
+│ │   MTU                                                                    │ │
+│ │── Security ──────────────────────────────────────────────────────────────│ │
+│ │ • Mode                  WPA & WPA2 Enterprise                            │ │
+│ │── 802.1X ────────────────────────────────────────────────────────────────│ │
+│ │   EAP method            Protected EAP (PEAP)                             │ │
+│ │   Phase 2               MSCHAPv2                                         │ │
+│ │ • Identity              probe-user                                       │ │
+│ │   Anonymous identity                                                     │ │
+│ │   Domain suffix                                                          │ │
+│ │ • CA                    System CA store                                  │ │
+╰─│   Warn  any public CA's certificate is accepted: set the server domain   │─╯
+ N╰──────────────────────────────────────────────────────────────────────────╯
+ Ctrl-s save   Esc close   ⏎ edit   j next field   k previous field

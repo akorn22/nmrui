@@ -232,7 +232,7 @@ has three fields:
 
 | Field | Values |
 |---|---|
-| Mode | Open, WPA2 (`wpa-psk`), WPA3 (`sae`), 802.1X (`wpa-eap`) |
+| Mode | Open, WPA2 (`wpa-psk`), WPA3 (`sae`), WPA & WPA2 Enterprise (`wpa-eap`) |
 | Password | masked; never pre-filled because `GetSettings` has no secrets |
 | Password storage | System (`psk-flags=0`), Wallet (`psk-flags=1`), Ask every time (`psk-flags=2`) |
 
@@ -250,10 +250,24 @@ Service. Leaving Wallet (for System or Ask every time) deletes the stored wallet
 item. A wallet failure only shows a warning toast — the profile update itself
 still succeeds.
 
-An 802.1X profile adds an **802.1X** section with the EAP method (PEAP or
-TTLS), Phase 2 (the inner authentication methods valid for that method), the
-required Identity, optional Anonymous identity and Domain suffix (recommended),
-the password, and the CA choice:
+An 802.1X profile adds an **802.1X** section with the EAP method, Phase 2, the
+required Identity, optional Anonymous identity and Domain suffix, the password,
+and the CA choice. The method choice reads **Protected EAP (PEAP)** or
+**Tunneled TLS**, matching nmtui.
+
+| EAP method | Phase 2 choices | Written key |
+|---|---|---|
+| Protected EAP (PEAP) | MSCHAPv2, GTC, MD5 | `phase2-auth` |
+| Tunneled TLS | PAP, CHAP, MSCHAP, MSCHAPv2 (no EAP) | `phase2-auth` |
+| Tunneled TLS | MSCHAPv2, MD5, GTC | `phase2-autheap` |
+
+A profile with no inner method shows *(not set)* and keeps the section
+unwritten until a method is picked; a new profile starts at PEAP/MSCHAPv2.
+Choosing a method writes its one key and removes the other, because
+NetworkManager rejects `phase2-auth` and `phase2-autheap` together. An unknown
+inner value, `otp`, `tls`, both keys at once, or an `eap` value nmru does not
+model (for example TLS/FAST/LEAP, a list, or a missing value) keeps the whole
+`802-1x` section read-only and is never rewritten.
 
 | CA choice | Written settings |
 |---|---|
@@ -261,12 +275,20 @@ the password, and the CA choice:
 | System CA store | `system-ca-certs` true, no `ca-cert` |
 | File | `ca-cert` = `file://<absolute path>` plus a NUL terminator |
 
-Choosing **None** is a deliberate warning row in the form: *no CA: the server is
-not verified*. That is the common university-network setup, not an accident of
-an empty field. A CA stored as a `data:` blob or anything else nmru cannot edit
-is shown read-only and its bytes are preserved. An `eap` value nmru does not
-model (for example TLS/FAST/LEAP, a list, or a missing value) keeps the whole
-`802-1x` section read-only and is never rewritten.
+A CA stored as a `data:` blob is shown read-only and its bytes are preserved.
+`ca-path`, `system-ca-certs` together with `ca-cert`, and any `phase2-ca-*`
+key are a combination nmru does not model; they are shown read-only and kept
+byte for byte.
+
+Choosing **None** hides the Domain suffix row and shows a warning that says
+what an imitating network can take: *no CA: an imitating network gets your
+password in clear* for PAP, CHAP or GTC, and *no CA: an imitating network can
+capture a crackable password hash* for the MSCHAP family. That is the common
+university-network setup, not an accident of an empty field. With the System
+CA store and no domain, the Domain row is shown with the warning *any public
+CA's certificate is accepted: set the server domain*. This warning does not
+block saving. `domain-match` and `altsubject-matches`, when present, are shown
+read-only under Domain and preserved.
 
 A new 802.1X profile must have an identity and a password when its storage is
 System; an edited profile with an empty password field keeps the stored one.
@@ -274,9 +296,16 @@ The editor offers only System password storage in this version. A loaded
 profile whose `password-flags` is 1 or 2 keeps those flags untouched, shows the
 storage row read-only, and says *agent-owned: editing needs the next version*
 (wallet support arrives with the secret-agent work). On an update NetworkManager
-replaces all secrets of a setting, so nmru reads the current `802-1x` secrets
-with `GetSecrets` and carries them into the map, including
-`private-key-password`, even when only the identity changed.
+replaces all secrets of a setting, so nmru reads the current `802.1X` secrets
+with `GetSecrets` and carries a stored secret into the map only when its
+`<key>-flags` is 0; agent-owned (1), not-saved (2) and not-required (4) secrets
+are never written back. The merge covers all nine 802.1X secrets and redacts
+them in debug output.
+
+Keys nmru does not edit, such as `phase1-auth-flags`, `openssl-ciphers`,
+`phase1-peapver`, `phase1-peaplabel`, `auth-timeout` and `password-raw`, are
+never written or removed by an edit. An edit that changes only the identity
+leaves them byte-for-byte equal.
 
 NetworkManager does not delete a previously stored system password when a
 profile switches to Wallet or Ask every time (`psk-flags` 1 or 2). Switching

@@ -9,7 +9,9 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::state::form::{EditBuffer, EditorStyle, Field, FormState, ProfileEditor, Section};
+use crate::state::form::{
+    EditBuffer, EditorStyle, Field, FieldKey, FormState, ProfileEditor, Section,
+};
 use crate::theme::Theme;
 use crate::ui::Ui;
 use crate::ui::columns::{fit, pad};
@@ -164,6 +166,16 @@ fn field_line(
         Style::default().fg(theme.fg())
     } else {
         Style::default().fg(theme.muted())
+    };
+    // Warning rows carry a full sentence; don't pad them to the longest field
+    // label or the text is clipped on an 80-column terminal.
+    let label_width = if matches!(
+        field.key(),
+        FieldKey::SecurityNoCaWarning | FieldKey::SecuritySystemDomainWarning
+    ) {
+        UnicodeWidthStr::width(field.label())
+    } else {
+        label_width
     };
     let mut spans = vec![
         Span::raw(" "),

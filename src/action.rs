@@ -158,6 +158,15 @@ pub enum AgentReply {
     Discard(SecretRequestId),
 }
 
+/// Activate a newly created profile once `AddProfile` succeeds.
+///
+/// Only the create form opened from an unsaved network row carries this; the
+/// `n` chooser creates without connecting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectAfterCreate {
+    pub interface: Option<String>,
+}
+
 /// How a profile update should change the wallet.
 #[derive(Debug, Clone)]
 pub enum WalletChange {
@@ -231,6 +240,9 @@ pub enum Command {
         map: crate::nm::RawSettings,
         /// The wallet change to apply after a successful create.
         wallet: WalletChange,
+        /// Activate the new profile when it was created from an unsaved
+        /// network row.
+        connect: Option<ConnectAfterCreate>,
     },
     /// Answer a pending NetworkManager secret request.
     AnswerSecret {
@@ -312,10 +324,15 @@ impl fmt::Debug for Command {
                 .field("map", &RedactedSettings(map))
                 .field("wallet", wallet)
                 .finish(),
-            Self::AddProfile { map, wallet } => formatter
+            Self::AddProfile {
+                map,
+                wallet,
+                connect,
+            } => formatter
                 .debug_struct("AddProfile")
                 .field("map", &RedactedSettings(map))
                 .field("wallet", wallet)
+                .field("connect", connect)
                 .finish(),
             Self::AnswerSecret { request, answer } => formatter
                 .debug_struct("AnswerSecret")
@@ -342,8 +359,14 @@ pub enum Operation {
     Disconnect,
     Forget,
     Rename,
-    UpdateProfile { name: String },
-    AddProfile { name: String },
+    UpdateProfile {
+        name: String,
+    },
+    AddProfile {
+        name: String,
+        uuid: Uuid,
+        connect: Option<ConnectAfterCreate>,
+    },
     ToggleWifi,
     ToggleAutoconnect,
     Cancel,
@@ -474,6 +497,7 @@ mod tests {
         let command = Command::AddProfile {
             map: secret_map(),
             wallet: WalletChange::Store(Secret::new("SECRET-WALLET-PASSWORD".to_owned())),
+            connect: None,
         };
 
         assert_map_is_redacted(&format!("{command:?}"));

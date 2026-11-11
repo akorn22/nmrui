@@ -179,12 +179,13 @@ impl NetworkBackend for FakeBackend {
         }
     }
 
-    async fn add_profile(&self, settings: RawSettings) -> Result<(), AppError> {
+    async fn add_profile(&self, settings: RawSettings) -> Result<Uuid, AppError> {
+        let uuid = nmru::nm::profile::parse(&settings).settings.connection.uuid;
         self.adds.lock().expect("adds lock").push(settings);
         if self.add_fails.load(Ordering::SeqCst) {
             Err(AppError::Message("add refused".into()))
         } else {
-            Ok(())
+            Ok(uuid)
         }
     }
 
@@ -719,6 +720,7 @@ async fn add_profile_sends_the_map_then_stores_the_wallet_password() {
         .command(Command::AddProfile {
             map: map.clone(),
             wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+            connect: None,
         })
         .await;
 
@@ -727,7 +729,9 @@ async fn add_profile_sends_the_map_then_stores_the_wallet_password() {
             assert_eq!(
                 operation,
                 Operation::AddProfile {
-                    name: "home".into()
+                    name: "home".into(),
+                    uuid,
+                    connect: None,
                 }
             );
             assert_eq!(result, Ok(()));
@@ -756,6 +760,7 @@ async fn a_failed_add_does_not_touch_the_wallet() {
         .command(Command::AddProfile {
             map: add_profile_map("home", uuid),
             wallet: WalletChange::Store(Secret::new("hunter2!!".into())),
+            connect: None,
         })
         .await;
 

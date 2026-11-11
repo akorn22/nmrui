@@ -10,10 +10,10 @@ use std::time::Instant;
 
 use nmrs::raw::zvariant::{OwnedValue, Str, Value};
 use nmru::{
-    action::{Action, BackendEvent, Command, Secret, WalletChange},
+    action::{Action, BackendEvent, Command, Operation, Secret, WalletChange},
     app::App,
     nm::{
-        NewProfileKind, RawSettings, Target,
+        NewProfileKind, RawSettings, SecurityKind, Target, WifiNetwork,
         profile::{self, ProfileSettings},
     },
     state::form::{Existing, FieldKey, Form, New, PeerField, ProfileEditor},
@@ -403,11 +403,11 @@ fn enterprise_fields_are_shown_only_in_802_1x_mode() {
 
     assert_eq!(
         form.field(FieldKey::SecurityKeyMgmt).unwrap().value(),
-        "802.1X"
+        "WPA & WPA2 Enterprise"
     );
     assert_eq!(
         form.field(FieldKey::SecurityEapMethod).unwrap().value(),
-        "PEAP"
+        "Protected EAP (PEAP)"
     );
     assert_eq!(
         form.field(FieldKey::SecurityPhase2).unwrap().value(),
@@ -452,11 +452,9 @@ fn an_unknown_eap_method_keeps_the_group_read_only() {
             .unwrap()
             .is_read_only()
     );
-    assert!(
-        form.field(FieldKey::SecurityIdentity)
-            .unwrap()
-            .is_read_only()
-    );
+    // A read-only section carries only the raw method label: none of its
+    // other keys are modelled, so there is nothing else to show.
+    assert!(form.field(FieldKey::SecurityIdentity).is_none());
     assert!(form.field(FieldKey::SecurityEapPassword).is_none());
     assert_eq!(
         form.field(FieldKey::SecurityEapMethod).unwrap().value(),
@@ -489,27 +487,150 @@ fn phase2_choices_follow_the_eap_method() {
 }
 
 #[test]
-fn ca_file_and_warning_rows_follow_the_ca_choice() {
+fn ca_file_domain_and_warning_rows_follow_the_ca_choice() {
     let raw = enterprise_raw();
     let model = profile::parse(&raw).settings;
     let mut form = Form::from_profile(&model, &raw);
 
     let ca_file = form_field_index(&form, FieldKey::SecurityCaFile);
-    let warning = form_field_index(&form, FieldKey::SecurityNoCaWarning);
+    let no_ca = form_field_index(&form, FieldKey::SecurityNoCaWarning);
+    let system_domain = form_field_index(&form, FieldKey::SecuritySystemDomainWarning);
+    let domain = form_field_index(&form, FieldKey::SecurityDomainSuffixMatch);
     assert!(form.is_hidden(ca_file));
-    assert!(!form.is_hidden(warning));
+    assert!(!form.is_hidden(no_ca));
+    assert!(form.is_hidden(system_domain));
+    assert!(form.is_hidden(domain));
 
     form.set_choice(FieldKey::SecurityCa, 1); // System
     assert!(form.is_hidden(ca_file));
-    assert!(form.is_hidden(warning));
+    assert!(form.is_hidden(no_ca));
+    assert!(!form.is_hidden(system_domain));
+    assert!(!form.is_hidden(domain));
+
+    form.set_text(FieldKey::SecurityDomainSuffixMatch, "radius.example.edu");
+    assert!(form.is_hidden(system_domain));
 
     form.set_choice(FieldKey::SecurityCa, 2); // File
     assert!(!form.is_hidden(ca_file));
-    assert!(form.is_hidden(warning));
+    assert!(form.is_hidden(no_ca));
+    assert!(form.is_hidden(system_domain));
+    assert!(!form.is_hidden(domain));
 
     form.set_choice(FieldKey::SecurityCa, 0); // None
     assert!(form.is_hidden(ca_file));
-    assert!(!form.is_hidden(warning));
+    assert!(!form.is_hidden(no_ca));
+    assert!(form.is_hidden(system_domain));
+    assert!(form.is_hidden(domain));
+}
+
+#[test]
+fn peap_and_ttls_offer_nm_s_inner_methods_in_order() {
+    let raw = enterprise_raw();
+    let model = profile::parse(&raw).settings;
+    let mut form = Form::from_profile(&model, &raw);
+
+    // PEAP: exactly MSCHAPv2, GTC, MD5.
+    let mut peap = Vec::new();
+    for index in 0..4 {
+        form.set_choice(FieldKey::SecurityPhase2, index);
+        let value = form.field(FieldKey::SecurityPhase2).unwrap().value();
+        if peap.last() != Some(&value) {
+            peap.push(value);
+        }
+    }
+    assert_eq!(peap, ["MSCHAPv2", "GTC", "MD5"]);
+
+    form.set_choice(FieldKey::SecurityEapMethod, 1); // TTLS
+    let mut ttls = Vec::new();
+    for index in 0..8 {
+        form.set_choice(FieldKey::SecurityPhase2, index);
+        let value = form.field(FieldKey::SecurityPhase2).unwrap().value();
+        if ttls.last() != Some(&value) {
+            ttls.push(value);
+        }
+    }
+    assert_eq!(
+        ttls,
+        [
+            "PAP",
+            "CHAP",
+            "MSCHAP",
+            "MSCHAPv2 (no EAP)",
+            "MSCHAPv2",
+            "MD5",
+            "GTC",
+        ]
+    );
+}
+
+#[test]
+fn no_ca_warning_depends_on_the_inner_method() {
+    let raw = enterprise_raw();
+    let model = profile::parse(&raw).settings;
+    let mut form = Form::from_profile(&model, &raw);
+
+    assert_eq!(
+        form.field(FieldKey::SecurityNoCaWarning).unwrap().value(),
+        "no CA: an imitating network can capture a crackable password hash"
+    );
+
+    form.set_choice(FieldKey::SecurityEapMethod, 1); // TTLS, inner PAP
+    form.set_choice(FieldKey::SecurityPhase2, 0); // PAP
+    assert_eq!(
+        form.field(FieldKey::SecurityNoCaWarning).unwrap().value(),
+        "no CA: an imitating network gets your password in clear"
+    );
+
+    form.set_choice(FieldKey::SecurityPhase2, 2); // MSCHAP
+    assert_eq!(
+        form.field(FieldKey::SecurityNoCaWarning).unwrap().value(),
+        "no CA: an imitating network can capture a crackable password hash"
+    );
+}
+
+#[test]
+fn ca_path_other_mode_shows_no_warning_and_keeps_the_value() {
+    let mut raw = enterprise_raw();
+    raw.get_mut("802-1x").expect("802-1x section").insert(
+        "ca-path".to_owned(),
+        OwnedValue::from(Str::from("/etc/ssl/certs")),
+    );
+    let model = profile::parse(&raw).settings;
+    let form = Form::from_profile(&model, &raw);
+
+    assert_eq!(
+        form.field(FieldKey::SecurityCa).unwrap().value(),
+        "other CA configuration (kept unchanged)"
+    );
+    assert!(form.field(FieldKey::SecurityCa).unwrap().is_read_only());
+    assert!(
+        form.is_hidden(form_field_index(&form, FieldKey::SecurityNoCaWarning)),
+        "a ca-path verifies the server, so there is no no-CA warning"
+    );
+}
+
+#[test]
+fn domain_match_and_alt_subject_rows_are_read_only() {
+    let mut raw = enterprise_raw();
+    let section = raw.get_mut("802-1x").expect("802-1x section");
+    section.insert(
+        "domain-match".to_owned(),
+        OwnedValue::from(Str::from("radius.example.edu")),
+    );
+    section.insert(
+        "altsubject-matches".to_owned(),
+        OwnedValue::try_from(Value::from(vec!["DNS:radius.example.edu".to_owned()]))
+            .expect("altsubject array"),
+    );
+    let model = profile::parse(&raw).settings;
+    let form = Form::from_profile(&model, &raw);
+
+    let domain = form.field(FieldKey::SecurityDomainMatch).unwrap();
+    assert!(domain.is_read_only());
+    assert_eq!(domain.value(), "radius.example.edu");
+    let alt = form.field(FieldKey::SecurityAltSubjectMatches).unwrap();
+    assert!(alt.is_read_only());
+    assert_eq!(alt.value(), "DNS:radius.example.edu");
 }
 
 #[test]
@@ -525,11 +646,96 @@ fn selecting_an_unsaved_enterprise_network_opens_the_create_form() {
     assert_eq!(form.field(FieldKey::WifiSsid).unwrap().value(), "Corp");
     assert_eq!(
         form.field(FieldKey::SecurityKeyMgmt).unwrap().value(),
-        "802.1X"
+        "WPA & WPA2 Enterprise"
     );
     assert_eq!(
         form.current().map(nmru::state::form::Field::key),
         Some(FieldKey::SecurityIdentity)
+    );
+}
+
+#[test]
+fn saving_from_an_unsaved_enterprise_row_connects_after_create() {
+    let mut app = common::app();
+    common::select_wifi(&mut app, "Corp");
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(dispatch.commands.is_empty());
+
+    let editor = create_editor(&mut app);
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_text(FieldKey::SecurityEapPassword, "probe-pass-123");
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+
+    let Command::AddProfile { map, connect, .. } = &dispatch.commands[0] else {
+        panic!("expected AddProfile");
+    };
+    assert_eq!(
+        connect
+            .as_ref()
+            .and_then(|connect| connect.interface.as_deref()),
+        Some("wlan0")
+    );
+    let uuid = Uuid::parse_str(&map_text(map, "connection", "uuid")).expect("uuid");
+
+    let commands = app.handle_backend_event(
+        BackendEvent::OperationResult {
+            operation: Operation::AddProfile {
+                name: "Corp".into(),
+                uuid,
+                connect: connect.clone(),
+            },
+            result: Ok(()),
+        },
+        now(),
+    );
+    assert_eq!(commands.len(), 1);
+    match &commands[0] {
+        Command::Activate {
+            target:
+                Target::WifiProfile {
+                    uuid: activated,
+                    interface,
+                },
+            secret: None,
+            ..
+        } => {
+            assert_eq!(*activated, uuid);
+            assert_eq!(interface.as_deref(), Some("wlan0"));
+        }
+        other => panic!("expected activation by the created UUID: {other:?}"),
+    }
+    assert!(matches!(app.mode(), Mode::Connect(_)));
+}
+
+#[test]
+fn selecting_a_suite_b_only_network_toasts_without_opening_a_form() {
+    let mut app = common::app();
+    let mut snapshot = common::snapshot();
+    snapshot.networks.push(WifiNetwork {
+        ssid: "Suite".into(),
+        interface: "wlan0".into(),
+        security: SecurityKind::Enterprise192,
+        signal: 70,
+        frequency_mhz: Some(5180),
+        active: false,
+        saved: false,
+        bssid: Some("aa:bb:cc:dd:ee:07".into()),
+    });
+    app.handle_backend_event(BackendEvent::Snapshot(Box::new(snapshot)), now());
+    common::select_wifi(&mut app, "Suite");
+
+    let dispatch = app.dispatch(Action::Enter, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(
+        app.toasts()
+            .iter()
+            .any(|toast| toast.text() == "WPA3-Enterprise 192-bit (EAP-TLS) is not supported"),
+        "missing Suite-B toast: {:?}",
+        app.toasts()
+            .iter()
+            .map(|toast| toast.text())
+            .collect::<Vec<_>>()
     );
 }
 
@@ -545,7 +751,7 @@ fn creating_an_enterprise_profile_emits_the_literal_map() {
 
     let dispatch = app.dispatch(Action::SaveProfile, now());
     assert!(matches!(app.mode(), Mode::Browse(_)));
-    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+    let Command::AddProfile { map, wallet, .. } = &dispatch.commands[0] else {
         panic!("expected AddProfile");
     };
     assert_eq!(map_text(map, "connection", "type"), "802-11-wireless");
@@ -931,12 +1137,18 @@ fn creating_a_wifi_profile_emits_add_profile() {
 
     let dispatch = app.dispatch(Action::SaveProfile, now());
     assert!(matches!(app.mode(), Mode::Browse(_)));
-    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+    let Command::AddProfile {
+        map,
+        wallet,
+        connect,
+    } = &dispatch.commands[0]
+    else {
         panic!("expected AddProfile");
     };
     assert_eq!(map_text(map, "connection", "id"), "Home");
     assert_eq!(map_bytes(map, "802-11-wireless", "ssid"), b"Home");
     assert!(matches!(wallet, WalletChange::None));
+    assert!(connect.is_none(), "the n chooser must not connect");
 }
 
 #[test]
@@ -1331,7 +1543,7 @@ fn creating_a_wireguard_profile_emits_add_profile() {
 
     let dispatch = app.dispatch(Action::SaveProfile, now());
     assert!(matches!(app.mode(), Mode::Browse(_)));
-    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+    let Command::AddProfile { map, wallet, .. } = &dispatch.commands[0] else {
         panic!("expected AddProfile");
     };
     assert!(matches!(wallet, WalletChange::None));
@@ -1387,7 +1599,7 @@ fn an_imported_wg0_builds_the_create_map_with_literal_values() {
 
     let dispatch = app.dispatch(Action::SaveProfile, now());
     assert!(matches!(app.mode(), Mode::Browse(_)));
-    let Command::AddProfile { map, wallet } = &dispatch.commands[0] else {
+    let Command::AddProfile { map, wallet, .. } = &dispatch.commands[0] else {
         panic!("expected AddProfile");
     };
     assert!(matches!(wallet, WalletChange::None));

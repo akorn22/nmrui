@@ -288,13 +288,52 @@ fn new_enterprise_profile_form_fits_narrow_width() {
     editor.set_text(FieldKey::SecurityIdentity, "probe-user");
     editor.set_cursor(FieldKey::SecurityNoCaWarning);
     let rendered = render(&app, 80, 24, false);
-    for expected in ["802.1X", "EAP method", "Identity", "CA check"] {
+    for expected in ["802.1X", "EAP method", "Identity", "Warn"] {
         assert!(
             rendered.contains(expected),
             "missing {expected:?} at 80x24:\n{rendered}"
         );
     }
-    assert!(rendered.contains("no CA: the server is not verified"));
+    assert!(rendered.contains("no CA: an imitating network can capture a crackable password hash"));
+}
+
+#[test]
+fn enterprise_no_ca_password_warning_at_80x24() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    let editor = new_form_editor(&mut app);
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_choice(FieldKey::SecurityEapMethod, 1); // TTLS
+    editor.set_choice(FieldKey::SecurityPhase2, 0); // PAP
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_cursor(FieldKey::SecurityNoCaWarning);
+    assert_snapshot!(render(&app, 80, 24, false));
+}
+
+#[test]
+fn enterprise_no_ca_hash_warning_at_80x24() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    let editor = new_form_editor(&mut app);
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_cursor(FieldKey::SecurityNoCaWarning);
+    assert_snapshot!(render(&app, 80, 24, false));
+}
+
+#[test]
+fn enterprise_system_without_domain_warning_at_80x24() {
+    let mut app = app();
+    dispatch(&mut app, Action::NewProfile);
+    dispatch(&mut app, Action::SelectNewProfile(NewProfileKind::Wifi));
+    let editor = new_form_editor(&mut app);
+    editor.set_choice(FieldKey::SecurityKeyMgmt, 3); // 802.1X
+    editor.set_choice(FieldKey::SecurityCa, 1); // System
+    editor.set_text(FieldKey::SecurityIdentity, "probe-user");
+    editor.set_cursor(FieldKey::SecuritySystemDomainWarning);
+    assert_snapshot!(render(&app, 80, 24, false));
 }
 
 #[test]

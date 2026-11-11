@@ -632,10 +632,13 @@ impl NetworkBackend for NmrsBackend {
         Ok(())
     }
 
-    async fn add_profile(&self, settings: RawSettings) -> Result<(), AppError> {
+    async fn add_profile(&self, settings: RawSettings) -> Result<Uuid, AppError> {
         use nmrs::raw::zbus::Proxy;
         use nmrs::raw::zvariant::{DynamicTuple, OwnedObjectPath};
 
+        // The template sets `connection.uuid`; NetworkManager keeps it. The
+        // object path is not parsed back into a UUID.
+        let uuid = profile::parse(&settings).settings.connection.uuid;
         let connection = self.nm.dbus_connection();
 
         // Mirror `update_profile`: talk to the Settings object directly, but
@@ -655,7 +658,7 @@ impl NetworkBackend for NmrsBackend {
             .call("AddConnection", &body)
             .await
             .map_err(add_dbus_error)?;
-        Ok(())
+        Ok(uuid)
     }
 
     async fn forget(&self, target: &Target) -> Result<(), AppError> {
@@ -755,6 +758,9 @@ fn wifi_credentials(
         }),
         SecurityKind::Enterprise => Err(AppError::Message(
             "802.1X / enterprise Wi-Fi is not supported in v1".into(),
+        )),
+        SecurityKind::Enterprise192 => Err(AppError::Message(
+            "WPA3-Enterprise 192-bit (EAP-TLS) is not supported".into(),
         )),
         SecurityKind::Wep => Err(AppError::Message(
             "WEP networks are not supported in v1".into(),

@@ -297,16 +297,26 @@ async fn handle_command<B: NetworkBackend>(
                 refreshed = refresh(backend, event_tx).await;
             }
         }
-        Command::AddProfile { map, wallet } => {
+        Command::AddProfile {
+            map,
+            wallet,
+            connect,
+        } => {
             let parsed = crate::nm::profile::parse(&map).settings;
             let name = parsed.connection.id.clone();
-            let uuid = parsed.connection.uuid;
+            let template_uuid = parsed.connection.uuid;
             let result = backend.add_profile(map).await;
             let ok = result.is_ok();
+            let uuid = result.as_ref().copied().unwrap_or(template_uuid);
+            let result = result.map(|_| ());
             send(
                 event_tx,
                 BackendEvent::OperationResult {
-                    operation: Operation::AddProfile { name: name.clone() },
+                    operation: Operation::AddProfile {
+                        name: name.clone(),
+                        uuid,
+                        connect,
+                    },
                     result,
                 },
             )
