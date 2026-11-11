@@ -1,6 +1,6 @@
 //! Actions, commands, and backend events crossing the UI/worker boundary.
 
-use std::path::PathBuf;
+use std::{fmt, path::PathBuf};
 
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -178,7 +178,6 @@ impl WalletChange {
 }
 
 /// Commands sent from the UI to the NetworkManager worker.
-#[derive(Debug)]
 pub enum Command {
     RefreshAll,
     Scan,
@@ -251,6 +250,90 @@ pub enum Command {
     },
 }
 
+impl fmt::Debug for Command {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::nm::profile::RedactedSettings;
+
+        match self {
+            Self::RefreshAll => formatter.write_str("RefreshAll"),
+            Self::Scan => formatter.write_str("Scan"),
+            Self::Activate {
+                attempt,
+                target,
+                secret,
+            } => formatter
+                .debug_struct("Activate")
+                .field("attempt", attempt)
+                .field("target", target)
+                .field("secret", secret)
+                .finish(),
+            Self::CancelActivation { attempt, target } => formatter
+                .debug_struct("CancelActivation")
+                .field("attempt", attempt)
+                .field("target", target)
+                .finish(),
+            Self::Disconnect { target } => formatter
+                .debug_struct("Disconnect")
+                .field("target", target)
+                .finish(),
+            Self::ToggleWifi { enabled } => formatter
+                .debug_struct("ToggleWifi")
+                .field("enabled", enabled)
+                .finish(),
+            Self::ToggleAutoconnect { uuid, enabled } => formatter
+                .debug_struct("ToggleAutoconnect")
+                .field("uuid", uuid)
+                .field("enabled", enabled)
+                .finish(),
+            Self::Forget { target } => formatter
+                .debug_struct("Forget")
+                .field("target", target)
+                .finish(),
+            Self::Rename { uuid, name } => formatter
+                .debug_struct("Rename")
+                .field("uuid", uuid)
+                .field("name", name)
+                .finish(),
+            Self::LoadProfile { uuid } => formatter
+                .debug_struct("LoadProfile")
+                .field("uuid", uuid)
+                .finish(),
+            Self::LoadImport { path } => formatter
+                .debug_struct("LoadImport")
+                .field("path", path)
+                .finish(),
+            Self::ImportOpenVpn { path } => formatter
+                .debug_struct("ImportOpenVpn")
+                .field("path", path)
+                .finish(),
+            Self::UpdateProfile { uuid, map, wallet } => formatter
+                .debug_struct("UpdateProfile")
+                .field("uuid", uuid)
+                .field("map", &RedactedSettings(map))
+                .field("wallet", wallet)
+                .finish(),
+            Self::AddProfile { map, wallet } => formatter
+                .debug_struct("AddProfile")
+                .field("map", &RedactedSettings(map))
+                .field("wallet", wallet)
+                .finish(),
+            Self::AnswerSecret { request, answer } => formatter
+                .debug_struct("AnswerSecret")
+                .field("request", request)
+                .field("answer", answer)
+                .finish(),
+            Self::CommitSecret { request } => formatter
+                .debug_struct("CommitSecret")
+                .field("request", request)
+                .finish(),
+            Self::DiscardSecret { request } => formatter
+                .debug_struct("DiscardSecret")
+                .field("request", request)
+                .finish(),
+        }
+    }
+}
+
 /// Classifies non-connect worker results for toast text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
@@ -313,4 +396,86 @@ pub enum BackendEvent {
         message: String,
         unavailable: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use nmrs::raw::zvariant::{OwnedValue, Str, Value};
+
+    use super::*;
+
+    fn string(value: &str) -> OwnedValue {
+        OwnedValue::from(Str::from(value))
+    }
+
+    fn secret_map() -> crate::nm::RawSettings {
+        let mut wireguard = HashMap::new();
+        wireguard.insert("private-key".to_owned(), string("SECRET-PRIVATE-KEY"));
+        let mut peer = HashMap::new();
+        peer.insert("public-key".to_owned(), string("PUBLIC-KEY-VALUE"));
+        peer.insert("preshared-key".to_owned(), string("SECRET-PEER-PSK"));
+        wireguard.insert(
+            "peers".to_owned(),
+            OwnedValue::try_from(Value::from(vec![peer])).expect("peers value"),
+        );
+
+        let mut security = HashMap::new();
+        security.insert("psk".to_owned(), string("SECRET-WIFI-PSK"));
+
+        let mut secrets = HashMap::new();
+        secrets.insert("password".to_owned(), "SECRET-VPN-PASSWORD".to_owned());
+        let mut vpn = HashMap::new();
+        vpn.insert(
+            "secrets".to_owned(),
+            OwnedValue::try_from(Value::from(secrets)).expect("vpn secrets"),
+        );
+
+        HashMap::from([
+            ("wireguard".to_owned(), wireguard),
+            ("802-11-wireless-security".to_owned(), security),
+            ("vpn".to_owned(), vpn),
+        ])
+    }
+
+    fn assert_map_is_redacted(text: &str) {
+        for secret in [
+            "SECRET-PRIVATE-KEY",
+            "SECRET-PEER-PSK",
+            "SECRET-WIFI-PSK",
+            "SECRET-VPN-PASSWORD",
+            "SECRET-WALLET-PASSWORD",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked in {text}");
+        }
+        for key in ["private-key", "preshared-key", "psk", "secrets"] {
+            assert!(text.contains(key), "{key} missing from {text}");
+        }
+        assert!(
+            text.contains("PUBLIC-KEY-VALUE"),
+            "non-secret value hidden: {text}"
+        );
+    }
+
+    #[test]
+    fn update_profile_debug_redacts_secret_values() {
+        let command = Command::UpdateProfile {
+            uuid: Uuid::nil(),
+            map: secret_map(),
+            wallet: WalletChange::Store(Secret::new("SECRET-WALLET-PASSWORD".to_owned())),
+        };
+
+        assert_map_is_redacted(&format!("{command:?}"));
+    }
+
+    #[test]
+    fn add_profile_debug_redacts_secret_values() {
+        let command = Command::AddProfile {
+            map: secret_map(),
+            wallet: WalletChange::Store(Secret::new("SECRET-WALLET-PASSWORD".to_owned())),
+        };
+
+        assert_map_is_redacted(&format!("{command:?}"));
+    }
 }

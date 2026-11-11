@@ -1,7 +1,10 @@
 //! CLI, terminal lifecycle, logging, and the main event loop.
 
 use std::{
+    fs::{self, DirBuilder, File, OpenOptions},
     io,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -240,38 +243,113 @@ async fn send_commands(command_tx: &mpsc::Sender<Command>, commands: Vec<Command
     }
 }
 
-fn init_logging(verbose: u8) -> Option<WorkerGuard> {
-    let filter = match verbose {
-        0 => EnvFilter::new("info"),
-        1 => EnvFilter::new("debug"),
-        _ => EnvFilter::new("trace"),
+const LOG_FILE: &str = "nmru.log";
+const ROTATED_LOG_FILE: &str = "nmru.log.1";
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
+/// The default log filter for a `-v` count.
+///
+/// Verbosity only raises nmru's own target; other crates (zbus in particular,
+/// which can log D-Bus message bodies) stay at `warn`. `RUST_LOG` overrides
+/// this when set.
+fn log_filter(verbose: u8) -> String {
+    let level = match verbose {
+        0 => "info",
+        1 => "debug",
+        _ => "trace",
     };
+    format!("warn,nmru={level}")
+}
+
+fn sink_logging() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(io::sink)
+        .with_max_level(tracing::Level::WARN)
+        .try_init();
+}
+
+fn init_logging(verbose: u8) -> Option<WorkerGuard> {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_filter(verbose)));
 
     let Some(path) = nmru::config::log_path() else {
-        let _ = tracing_subscriber::fmt()
-            .with_writer(io::sink)
-            .with_max_level(tracing::Level::WARN)
-            .try_init();
+        sink_logging();
         return None;
     };
     let parent = path.parent()?;
-    if let Err(error) = std::fs::create_dir_all(parent) {
-        let _ = tracing_subscriber::fmt()
-            .with_writer(io::sink)
-            .with_max_level(tracing::Level::WARN)
-            .try_init();
+    if let Err(error) = prepare_log_dir(parent) {
+        sink_logging();
         tracing::warn!(%error, "cannot create log directory");
         return None;
     }
+    if let Err(error) = rotate_log(parent) {
+        sink_logging();
+        tracing::warn!(%error, "cannot rotate log file");
+        return None;
+    }
+    let file = match open_log_file(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            sink_logging();
+            tracing::warn!(%error, "cannot open log file");
+            return None;
+        }
+    };
 
-    let (writer, guard) =
-        tracing_appender::non_blocking(tracing_appender::rolling::never(parent, "nmru.log"));
+    let (writer, guard) = tracing_appender::non_blocking(file);
     let _ = tracing_subscriber::fmt()
         .with_writer(writer)
         .with_ansi(false)
         .with_env_filter(filter)
         .try_init();
     Some(guard)
+}
+
+/// Create the log directory (if needed) as 0700 and fix its mode if it already
+/// exists, for example from an older nmru that left it at 0755.
+fn prepare_log_dir(directory: &Path) -> io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    set_mode(directory, 0o700)
+}
+
+/// Rotate `nmru.log` to `nmru.log.1` when it grew past 1 MiB.
+///
+/// The rename replaces an existing `nmru.log.1`, so only one old log is kept.
+fn rotate_log(directory: &Path) -> io::Result<()> {
+    let path = directory.join(LOG_FILE);
+    let size = match fs::metadata(&path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if size > MAX_LOG_BYTES {
+        fs::rename(&path, directory.join(ROTATED_LOG_FILE))?;
+    }
+    Ok(())
+}
+
+/// Open the log for appending, creating it as 0600 and fixing the mode of an
+/// existing file that an older nmru left at 0644.
+fn open_log_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    set_mode(path, 0o600)?;
+    Ok(file)
+}
+
+fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    if permissions.mode() & 0o777 != mode {
+        permissions.set_mode(mode);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
 }
 
 /// Chain onto the hook installed by `ratatui::init` and disable mouse capture.
@@ -296,5 +374,97 @@ impl Drop for TerminalGuard {
             let _ = execute!(io::stdout(), DisableMouseCapture);
         }
         ratatui::restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::*;
+
+    static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_dir() -> PathBuf {
+        let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let directory =
+            std::env::temp_dir().join(format!("nmru-log-{}-{unique}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        directory
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn verbose_levels_only_raise_the_nmru_target() {
+        assert_eq!(log_filter(0), "warn,nmru=info");
+        assert_eq!(log_filter(1), "warn,nmru=debug");
+        assert_eq!(log_filter(2), "warn,nmru=trace");
+        assert_eq!(log_filter(9), "warn,nmru=trace");
+    }
+
+    #[test]
+    fn log_directory_and_file_are_private() {
+        let directory = temp_dir();
+        fs::create_dir_all(&directory).expect("temp dir");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("chmod dir");
+        let path = directory.join(LOG_FILE);
+        fs::write(&path, b"old").expect("write log");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod file");
+
+        prepare_log_dir(&directory).expect("prepare dir");
+        let _file = open_log_file(&path).expect("open log");
+
+        assert_eq!(mode(&directory), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        fs::remove_dir_all(directory).expect("clean temp dir");
+    }
+
+    #[test]
+    fn a_log_larger_than_one_mib_is_rotated() {
+        let directory = temp_dir();
+        fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join(LOG_FILE);
+        let rotated = directory.join(ROTATED_LOG_FILE);
+        let contents = vec![b'x'; MAX_LOG_BYTES as usize + 1];
+        fs::write(&path, &contents).expect("write big log");
+        fs::write(&rotated, b"previous").expect("write old rotated log");
+
+        rotate_log(&directory).expect("rotate");
+
+        assert!(!path.exists(), "current log still exists");
+        assert_eq!(fs::read(&rotated).expect("read rotated log"), contents);
+        fs::remove_dir_all(directory).expect("clean temp dir");
+    }
+
+    #[test]
+    fn a_log_of_exactly_one_mib_is_not_rotated() {
+        let directory = temp_dir();
+        fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join(LOG_FILE);
+        fs::write(&path, vec![b'x'; MAX_LOG_BYTES as usize]).expect("write log");
+
+        rotate_log(&directory).expect("rotate");
+
+        assert!(path.exists(), "current log was rotated");
+        assert!(!directory.join(ROTATED_LOG_FILE).exists());
+        fs::remove_dir_all(directory).expect("clean temp dir");
+    }
+
+    #[test]
+    fn a_missing_log_is_not_an_error() {
+        let directory = temp_dir();
+        fs::create_dir_all(&directory).expect("temp dir");
+
+        rotate_log(&directory).expect("rotate");
+
+        fs::remove_dir_all(directory).expect("clean temp dir");
     }
 }

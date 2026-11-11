@@ -378,6 +378,23 @@ toasts.
 
 Logs are written to `~/.local/state/nmru/nmru.log`. Passwords are never logged.
 
+## Security notes
+
+Secrets — WireGuard private keys and peer preshared keys, Wi-Fi PSKs and VPN
+secrets — are never written to the log. Profile maps are redacted before any
+`Debug` output, and `-v`/`-vv` only raise nmru's own log target; other crates,
+including the D-Bus layer, stay at `warn`.
+
+The log at `~/.local/state/nmru/nmru.log` is created with mode `0600` inside a
+`0700` directory, and existing files and directories are tightened too. At
+startup an `nmru.log` larger than 1 MiB is rotated to `nmru.log.1`, replacing
+the previous one.
+
+PSKs held by the wallet are not limited to nmru's own requests: the secret agent
+answers every PSK request for a profile it knows, including requests from other
+programs on the same session bus. Anyone who can talk to the user's D-Bus
+session can therefore read wallet-held PSKs.
+
 ## Permissions
 
 Normal local desktop sessions already allow the actions `nmru` uses through the

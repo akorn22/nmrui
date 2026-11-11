@@ -36,6 +36,89 @@ use crate::action::Secret;
 /// The raw `GetSettings` map: section name → key → value.
 pub type RawSettings = HashMap<String, HashMap<String, OwnedValue>>;
 
+/// A `Debug` view of a [`RawSettings`] map with secret values hidden.
+///
+/// Section and key names stay visible so a log line still shows what was
+/// written, but the values of secret keys are replaced by `***`. The whole
+/// `vpn.secrets` dictionary is hidden, including its key names.
+pub struct RedactedSettings<'a>(pub &'a RawSettings);
+
+impl fmt::Debug for RedactedSettings<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_map()
+            .entries(
+                self.0
+                    .iter()
+                    .map(|(section, entries)| (section, RedactedSection { section, entries })),
+            )
+            .finish()
+    }
+}
+
+struct RedactedSection<'a> {
+    section: &'a str,
+    entries: &'a HashMap<String, OwnedValue>,
+}
+
+impl fmt::Debug for RedactedSection<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_map()
+            .entries(self.entries.iter().map(|(key, value)| {
+                (
+                    key,
+                    RedactedValue {
+                        section: self.section,
+                        key,
+                        value,
+                    },
+                )
+            }))
+            .finish()
+    }
+}
+
+struct RedactedValue<'a> {
+    section: &'a str,
+    key: &'a str,
+    value: &'a OwnedValue,
+}
+
+impl fmt::Debug for RedactedValue<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if is_secret_key(self.section, self.key) {
+            return formatter.write_str("***");
+        }
+        // Peer dictionaries are `a{sv}` values; redact their keys like a
+        // top-level section while leaving the rest of each peer readable. If
+        // the value cannot be decoded, hide it rather than risk printing a
+        // preshared key from a shape we do not understand.
+        if self.section == WIREGUARD && self.key == "peers" {
+            let Some(peers) = decode::<Vec<HashMap<String, OwnedValue>>>(self.value) else {
+                return formatter.write_str("<unparseable peers>");
+            };
+            return formatter
+                .debug_list()
+                .entries(peers.iter().map(|peer| RedactedSection {
+                    section: WIREGUARD,
+                    entries: peer,
+                }))
+                .finish();
+        }
+        fmt::Debug::fmt(self.value, formatter)
+    }
+}
+
+fn is_secret_key(section: &str, key: &str) -> bool {
+    matches!(
+        (section, key),
+        (WIREGUARD, "private-key" | "preshared-key")
+            | (WIRELESS_SECURITY, "psk")
+            | (VPN, "secrets")
+    )
+}
+
 const CONNECTION: &str = "connection";
 const WIRELESS: &str = "802-11-wireless";
 const WIRELESS_SECURITY: &str = "802-11-wireless-security";

@@ -10,7 +10,11 @@
 //! then runs [`profile::validate`] before [`profile::edit_to_map`], so there is
 //! no path from the form to a settings map that skips validation.
 
-use std::{collections::HashMap, fmt::Display, str::FromStr};
+use std::{
+    collections::HashMap,
+    fmt::{self, Display},
+    str::FromStr,
+};
 
 use tui_input::{Input, InputRequest};
 use uuid::Uuid;
@@ -19,8 +23,9 @@ use crate::action::{Secret, WalletChange};
 use crate::nm::profile::{
     self, Band, IpAddress, IpMethod, IpNet, IpRoute, IpSettings, MacSetting, NewProfileKind,
     OpenVpnConnectionType, OpenVpnDev, OpenVpnRemoteCertTls, OpenVpnSecretsEdit, OpenVpnTaDir,
-    ProfileSettings, PskChange, PskFlags, PskStorage, RawSettings, SecurityEdit, SecurityMode,
-    ValidProfile, WireguardKey, WireguardPeer, WireguardPrivateKey, WireguardSecretsEdit,
+    ProfileSettings, PskChange, PskFlags, PskStorage, RawSettings, RedactedSettings, SecurityEdit,
+    SecurityMode, ValidProfile, WireguardKey, WireguardPeer, WireguardPrivateKey,
+    WireguardSecretsEdit,
 };
 use crate::nm::wgquick::WgImport;
 use crate::state::connect::SecretInput;
@@ -2156,13 +2161,25 @@ fn empty_form() -> Form<Navigate> {
 pub struct SaveError;
 
 /// A save that passed parsing and validation, ready for [`profile::edit_to_map`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PreparedSave {
     pub uuid: Uuid,
     pub map: RawSettings,
     pub name: String,
     /// The wallet change to apply after the profile update succeeds.
     pub wallet: WalletChange,
+}
+
+impl fmt::Debug for PreparedSave {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PreparedSave")
+            .field("uuid", &self.uuid)
+            .field("map", &RedactedSettings(&self.map))
+            .field("name", &self.name)
+            .field("wallet", &self.wallet)
+            .finish()
+    }
 }
 
 /// What a successful save must do with the wallet.
@@ -2200,7 +2217,6 @@ fn wallet_change(before: &ProfileSettings, edit: Option<&SecurityEdit>) -> Walle
 ///
 /// It keeps the UUID and the map `GetSettings` returned, which is the base of
 /// the map written back with `Update`.
-#[derive(Debug)]
 pub struct Existing {
     uuid: Uuid,
     original: RawSettings,
@@ -2210,15 +2226,36 @@ pub struct Existing {
     imported: bool,
 }
 
+impl fmt::Debug for Existing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Existing")
+            .field("uuid", &self.uuid)
+            .field("original", &RedactedSettings(&self.original))
+            .field("imported", &self.imported)
+            .finish()
+    }
+}
+
 /// Marker for an editor that creates a new profile.
 ///
 /// It keeps the template map (the base of the map sent to `AddConnection`), the
 /// kind chosen in the picker and its fresh UUID.
-#[derive(Debug)]
 pub struct New {
     kind: NewProfileKind,
     template: RawSettings,
     uuid: Uuid,
+}
+
+impl fmt::Debug for New {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("New")
+            .field("kind", &self.kind)
+            .field("template", &RedactedSettings(&self.template))
+            .field("uuid", &self.uuid)
+            .finish()
+    }
 }
 
 /// The saved-profile editor: the base map, the parsed "before" model and the
