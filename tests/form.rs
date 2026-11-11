@@ -50,6 +50,32 @@ fn open_editor_raw(app: &mut App, uuid: Uuid, raw: RawSettings) {
     assert!(matches!(app.mode(), Mode::ProfileEditor(_)));
 }
 
+/// Import an OpenVPN file and open the editor for the temporary profile.
+fn open_imported_editor(app: &mut App, fixture: &str) {
+    let raw = settings::load(fixture);
+    let _ = app.dispatch(Action::NewProfile, now());
+    let _ = app.dispatch(Action::ImportFile, now());
+    for character in "/tmp/ovpnfx.ovpn".chars() {
+        app.dispatch(Action::Char(character), now());
+    }
+    let _ = app.dispatch(Action::Enter, now());
+
+    app.handle_backend_event(
+        BackendEvent::ImportResult {
+            result: Ok(common::OPENVPN),
+        },
+        now(),
+    );
+    app.handle_backend_event(
+        BackendEvent::ProfileLoaded {
+            uuid: common::OPENVPN,
+            result: Ok(raw),
+        },
+        now(),
+    );
+    assert!(matches!(app.mode(), Mode::ProfileEditor(_)));
+}
+
 /// The Wi-Fi fixture switched to WPA2 with a system-owned password.
 fn wpa2_system_raw() -> RawSettings {
     let mut raw = settings::load("wifi-hidden-sae.json");
@@ -1204,6 +1230,114 @@ fn a_wireguard_profile_without_an_address_is_a_field_error() {
             .and_then(|field| field.error())
             .is_some(),
         "manual IPv4 without an address must be rejected"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Discarding an imported profile
+// ---------------------------------------------------------------------------
+
+#[test]
+fn only_an_imported_editor_is_marked_imported() {
+    let mut app = common::openvpn_app();
+    select_saved(&mut app, "ovpn-home");
+    open_editor(&mut app, common::OPENVPN, "openvpn.json");
+    assert!(!editor(&mut app).is_imported());
+
+    let mut app = common::app();
+    open_imported_editor(&mut app, "openvpn.json");
+    assert!(editor(&mut app).is_imported());
+}
+
+#[test]
+fn discarding_an_imported_editor_deletes_the_temporary_profile() {
+    let mut app = common::app();
+    open_imported_editor(&mut app, "openvpn.json");
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    match dispatch.commands.as_slice() {
+        [Command::Forget { target }] => assert!(matches!(
+            target,
+            Target::Profile { uuid, .. } if *uuid == common::OPENVPN
+        )),
+        other => panic!("expected Forget, got {other:?}"),
+    }
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("Import discarded")
+    );
+}
+
+#[test]
+fn confirming_discard_of_a_changed_imported_editor_deletes_the_profile() {
+    let mut app = common::app();
+    open_imported_editor(&mut app, "openvpn.json");
+    editor(&mut app).set_text(FieldKey::ConnectionId, "changed");
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::ProfileEditor(_)));
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(matches!(
+        dispatch.commands.as_slice(),
+        [Command::Forget { target }]
+            if matches!(target, Target::Profile { uuid, .. } if *uuid == common::OPENVPN)
+    ));
+}
+
+#[test]
+fn discarding_a_normal_editor_does_not_delete_the_profile() {
+    let mut app = common::app();
+    select_saved(&mut app, "Wired connection 1");
+    open_editor(&mut app, WIRED, "ethernet-static.json");
+    editor(&mut app).set_text(FieldKey::ConnectionId, "changed");
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(dispatch.commands.is_empty());
+    assert!(matches!(app.mode(), Mode::ProfileEditor(_)));
+
+    let dispatch = app.dispatch(Action::Escape, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(dispatch.commands.is_empty());
+}
+
+#[test]
+fn saving_an_imported_editor_does_not_delete_the_profile() {
+    let mut app = common::app();
+    open_imported_editor(&mut app, "openvpn.json");
+    editor(&mut app).set_text(FieldKey::ConnectionId, "imported-renamed");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(matches!(
+        dispatch.commands.as_slice(),
+        [Command::UpdateProfile { uuid, .. }] if *uuid == common::OPENVPN
+    ));
+    assert!(
+        !dispatch
+            .commands
+            .iter()
+            .any(|command| matches!(command, Command::Forget { .. }))
+    );
+}
+
+#[test]
+fn saving_an_untouched_imported_editor_still_persists_it() {
+    let mut app = common::app();
+    open_imported_editor(&mut app, "openvpn.json");
+
+    let dispatch = app.dispatch(Action::SaveProfile, now());
+    assert!(matches!(app.mode(), Mode::Browse(_)));
+    assert!(matches!(
+        dispatch.commands.as_slice(),
+        [Command::UpdateProfile { uuid, .. }] if *uuid == common::OPENVPN
+    ));
+    assert_eq!(
+        app.toasts().iter().last().map(|toast| toast.text()),
+        Some("Saving ovpnfx…")
     );
 }
 

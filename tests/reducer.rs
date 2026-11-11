@@ -1641,6 +1641,43 @@ fn import_path_escape_returns_to_browse() {
 }
 
 #[test]
+fn an_uppercase_openvpn_extension_still_starts_an_import() {
+    let mut app = app();
+    let commands = open_import_path(&mut app, "/tmp/ovpnfx.OVPN");
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::ImportOpenVpn { path }] if path == &PathBuf::from("/tmp/ovpnfx.OVPN")
+    ));
+}
+
+#[test]
+fn a_mixed_case_conf_extension_still_opens_the_wireguard_form() {
+    let mut app = app();
+    let commands = open_import_path(&mut app, "/tmp/wg0.Conf");
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::LoadImport { path }] if path == &PathBuf::from("/tmp/wg0.Conf")
+    ));
+
+    app.handle_backend_event(
+        BackendEvent::ImportLoaded {
+            file_name: "wg0.Conf".into(),
+            result: Ok(Secret::new(
+                include_str!("fixtures/wgquick/wg0.conf").into(),
+            )),
+        },
+        now(),
+    );
+
+    let Mode::NewProfileEditor(editor) = app.mode() else {
+        panic!("expected the prefilled new WireGuard form");
+    };
+    let form = editor.form();
+    assert_eq!(form.field(FieldKey::ConnectionId).unwrap().value(), "wg0");
+    assert_eq!(form.field(FieldKey::InterfaceName).unwrap().value(), "wg0");
+}
+
+#[test]
 fn importing_an_openvpn_file_loads_it_into_the_editor() {
     let mut app = app();
     let commands = open_import_path(&mut app, "/tmp/ovpnfx.ovpn");

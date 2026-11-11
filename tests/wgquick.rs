@@ -327,6 +327,38 @@ fn a_missing_private_key_is_rejected() {
     assert_eq!(error.message, "missing PrivateKey in [Interface]");
 }
 
+#[test]
+fn more_than_32_peers_is_rejected() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let mut contents =
+        String::from("[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n");
+    for index in 0..33u8 {
+        let key = STANDARD.encode([index; 32]);
+        contents.push_str(&format!("[Peer]\nPublicKey = {key}\n"));
+    }
+
+    let error = wgquick::parse("wg0.conf", &contents).expect_err("33 peers must be rejected");
+    // Two interface lines, then 32 two-line peers: the 33rd [Peer] is line 67.
+    assert_eq!(error.line, Some(67));
+    assert_eq!(error.message, "too many peers: at most 32 are supported");
+}
+
+#[test]
+fn a_duplicate_peer_public_key_names_the_second_line() {
+    let contents = "\
+        [Interface]\n\
+        PrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n\
+        [Peer]\n\
+        PublicKey = hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=\n\
+        [Peer]\n\
+        PublicKey = hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=\n";
+
+    let error = wgquick::parse("wg0.conf", contents).expect_err("duplicate keys must fail");
+    assert_eq!(error.line, Some(6));
+    assert_eq!(error.message, "duplicate peer public key at 6");
+}
+
 fn assert_error(name: &str, contents: &str, line: Option<usize>, message: &str) {
     let error: ImportError = wgquick::parse(name, contents).expect_err("parse should fail");
     assert_eq!(error.line, line, "line for {name}");

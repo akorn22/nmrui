@@ -2204,6 +2204,10 @@ fn wallet_change(before: &ProfileSettings, edit: Option<&SecurityEdit>) -> Walle
 pub struct Existing {
     uuid: Uuid,
     original: RawSettings,
+    /// Whether NetworkManager created this profile for a fresh import. Such a
+    /// profile is temporary until the editor saves it, so closing the editor
+    /// without saving must delete it.
+    imported: bool,
 }
 
 /// Marker for an editor that creates a new profile.
@@ -2243,9 +2247,34 @@ impl ProfileEditor<Existing> {
         before: ProfileSettings,
         return_to: Browse,
     ) -> Self {
+        Self::build(uuid, original, before, return_to, false)
+    }
+
+    /// Open the editor for a profile created by a fresh import.
+    #[must_use]
+    pub fn new_import(
+        uuid: Uuid,
+        original: RawSettings,
+        before: ProfileSettings,
+        return_to: Browse,
+    ) -> Self {
+        Self::build(uuid, original, before, return_to, true)
+    }
+
+    fn build(
+        uuid: Uuid,
+        original: RawSettings,
+        before: ProfileSettings,
+        return_to: Browse,
+        imported: bool,
+    ) -> Self {
         let form = FormState::Navigate(Form::from_profile(&before, &original));
         Self {
-            state: Existing { uuid, original },
+            state: Existing {
+                uuid,
+                original,
+                imported,
+            },
             before,
             form,
             return_to,
@@ -2257,6 +2286,12 @@ impl ProfileEditor<Existing> {
     #[must_use]
     pub fn uuid(&self) -> Uuid {
         self.state.uuid
+    }
+
+    /// Whether this profile came from a fresh import.
+    #[must_use]
+    pub fn is_imported(&self) -> bool {
+        self.state.imported
     }
 
     #[must_use]

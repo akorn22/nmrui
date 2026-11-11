@@ -35,6 +35,25 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long `nmcli connection import` may take before it is killed.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Arguments for `nmcli connection import`.
+///
+/// The path is made absolute first so a file whose name starts with `-` cannot
+/// be read as an option. `--temporary` keeps the profile only in
+/// NetworkManager's memory; saving from the editor later persists it with
+/// `Update`.
+fn import_openvpn_args(path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    let path = std::path::absolute(path)?;
+    Ok(vec![
+        std::ffi::OsString::from("connection"),
+        std::ffi::OsString::from("import"),
+        std::ffi::OsString::from("--temporary"),
+        std::ffi::OsString::from("type"),
+        std::ffi::OsString::from("openvpn"),
+        std::ffi::OsString::from("file"),
+        path.into_os_string(),
+    ])
+}
+
 /// NetworkManager backend backed by `nmrs` and the system D-Bus.
 pub struct NmrsBackend {
     nm: NetworkManager,
@@ -489,18 +508,14 @@ impl NetworkBackend for NmrsBackend {
     async fn import_openvpn(&self, path: &Path) -> Result<Uuid, AppError> {
         use tokio::process::Command;
 
+        let args = import_openvpn_args(path).map_err(|error| {
+            AppError::Message(format!("could not resolve {}: {error}", path.display()))
+        })?;
+
         // Arguments are passed as a vector, never through a shell. `LC_ALL=C`
         // keeps nmcli's success line in the format parsed below.
-        let mut command = Command::new("nmcli");
-        command
-            .arg("connection")
-            .arg("import")
-            .arg("type")
-            .arg("openvpn")
-            .arg("file")
-            .arg(path)
-            .env("LC_ALL", "C")
-            .kill_on_drop(true);
+        let mut command = Command::new("/usr/bin/nmcli");
+        command.args(args).env("LC_ALL", "C").kill_on_drop(true);
 
         let output = tokio::time::timeout(IMPORT_TIMEOUT, command.output())
             .await
@@ -998,10 +1013,46 @@ fn _assert_error_is_send_sync() {
 
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsString, path::Path};
+
     use super::{
-        GetSecretsError, classify_get_secrets_error, hidden_wifi_patch, parse_active_uuid,
-        wifi_psk_patch, wifi_target_matches,
+        GetSecretsError, classify_get_secrets_error, hidden_wifi_patch, import_openvpn_args,
+        parse_active_uuid, wifi_psk_patch, wifi_target_matches,
     };
+
+    #[test]
+    fn openvpn_import_arguments_are_temporary_and_keep_the_path() {
+        let args = import_openvpn_args(Path::new("/tmp/my vpn.ovpn")).expect("absolute path");
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("connection"),
+                OsString::from("import"),
+                OsString::from("--temporary"),
+                OsString::from("type"),
+                OsString::from("openvpn"),
+                OsString::from("file"),
+                OsString::from("/tmp/my vpn.ovpn"),
+            ]
+        );
+    }
+
+    #[test]
+    fn openvpn_import_arguments_make_a_dash_path_absolute() {
+        let args = import_openvpn_args(Path::new("-dash.ovpn")).expect("relative path");
+        let expected = std::env::current_dir()
+            .expect("current directory")
+            .join("-dash.ovpn")
+            .into_os_string();
+        assert_eq!(args.last(), Some(&expected));
+        assert!(
+            !args
+                .last()
+                .expect("path argument")
+                .to_string_lossy()
+                .starts_with('-')
+        );
+    }
 
     #[test]
     fn only_no_secrets_is_treated_as_nothing_to_merge() {

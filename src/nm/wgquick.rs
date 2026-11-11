@@ -5,6 +5,7 @@
 //! it only sees the file name and its contents and never touches the disk.
 
 use std::{
+    collections::HashSet,
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
@@ -20,6 +21,9 @@ use super::profile::{
 
 /// The name of the file is not usable as a WireGuard interface name.
 const FILE_NAME_ERROR: &str = "the file name must be a valid interface name followed by .conf";
+
+/// The most peers one imported WireGuard profile may carry.
+const MAX_PEERS: usize = 32;
 
 /// A parse failure and, when it concerns a line, its 1-based number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +84,7 @@ pub fn parse(file_name: &str, contents: &str) -> Result<WgImport, ImportError> {
     let mut interface = Interface::default();
     let mut current_peer: Option<Peer> = None;
     let mut peers = Vec::new();
+    let mut seen_keys = HashSet::new();
 
     for (index, raw_line) in contents.lines().enumerate() {
         let line_number = index + 1;
@@ -91,7 +96,7 @@ pub fn parse(file_name: &str, contents: &str) -> Result<WgImport, ImportError> {
         if let Some(header) = section_header(&line) {
             // Every section header closes the peer before it, if any.
             if let Some(peer) = current_peer.take() {
-                peers.push(peer.finish()?);
+                push_peer(&mut peers, &mut seen_keys, peer)?;
             }
             if header.eq_ignore_ascii_case("Interface") {
                 interface.start_line.get_or_insert(line_number);
@@ -121,7 +126,7 @@ pub fn parse(file_name: &str, contents: &str) -> Result<WgImport, ImportError> {
     }
 
     if let Some(peer) = current_peer.take() {
-        peers.push(peer.finish()?);
+        push_peer(&mut peers, &mut seen_keys, peer)?;
     }
 
     let private_key = interface.private_key.ok_or_else(|| {
@@ -186,10 +191,10 @@ pub fn parse(file_name: &str, contents: &str) -> Result<WgImport, ImportError> {
 }
 
 fn interface_name(file_name: &str) -> Result<&str, ImportError> {
-    let name = file_name
-        .strip_suffix(".conf")
+    let (name, extension) = file_name
+        .rsplit_once('.')
         .ok_or_else(|| ImportError::new(None, FILE_NAME_ERROR))?;
-    if is_valid_interface_name(name) {
+    if extension.eq_ignore_ascii_case("conf") && is_valid_interface_name(name) {
         Ok(name)
     } else {
         Err(ImportError::new(None, FILE_NAME_ERROR))
@@ -327,6 +332,7 @@ impl Interface {
 struct Peer {
     start_line: usize,
     public_key: Option<WireguardKey>,
+    public_key_line: Option<usize>,
     preshared_key: Option<Secret>,
     endpoint: Option<String>,
     allowed_ips: Vec<IpNet>,
@@ -338,6 +344,7 @@ impl Peer {
         Self {
             start_line,
             public_key: None,
+            public_key_line: None,
             preshared_key: None,
             endpoint: None,
             allowed_ips: Vec::new(),
@@ -350,6 +357,7 @@ impl Peer {
             self.public_key = Some(
                 WireguardKey::parse(value).ok_or_else(|| ImportError::invalid_value(key, line))?,
             );
+            self.public_key_line = Some(line);
         } else if key.eq_ignore_ascii_case("PresharedKey") {
             let key =
                 WireguardKey::parse(value).ok_or_else(|| ImportError::invalid_value(key, line))?;
@@ -377,7 +385,7 @@ impl Peer {
         Ok(())
     }
 
-    fn finish(self) -> Result<(WireguardPeer, Option<Secret>), ImportError> {
+    fn finish(self) -> Result<(WireguardPeer, Option<Secret>, usize), ImportError> {
         let Some(public_key) = self.public_key else {
             return Err(ImportError::new(
                 Some(self.start_line),
@@ -387,6 +395,7 @@ impl Peer {
                 ),
             ));
         };
+        let public_key_line = self.public_key_line.unwrap_or(self.start_line);
         Ok((
             WireguardPeer {
                 public_key,
@@ -397,8 +406,32 @@ impl Peer {
                 preshared_key_flags: PskFlags::default(),
             },
             self.preshared_key,
+            public_key_line,
         ))
     }
+}
+
+/// Add one finished peer, enforcing the peer limit and unique public keys.
+fn push_peer(
+    peers: &mut Vec<(WireguardPeer, Option<Secret>)>,
+    seen_keys: &mut HashSet<[u8; 32]>,
+    peer: Peer,
+) -> Result<(), ImportError> {
+    if peers.len() >= MAX_PEERS {
+        return Err(ImportError::new(
+            Some(peer.start_line),
+            format!("too many peers: at most {MAX_PEERS} are supported"),
+        ));
+    }
+    let (peer, preshared_key, public_key_line) = peer.finish()?;
+    if !seen_keys.insert(*peer.public_key.as_bytes()) {
+        return Err(ImportError::new(
+            Some(public_key_line),
+            format!("duplicate peer public key at {public_key_line}"),
+        ));
+    }
+    peers.push((peer, preshared_key));
+    Ok(())
 }
 
 /// Parse C-style unsigned integers: `0x10` is hex, a leading `0` octal, and
@@ -565,6 +598,17 @@ mod tests {
         assert_eq!(parse_c_unsigned("09", 100), None);
         assert_eq!(parse_c_unsigned("-1", 100), None);
         assert_eq!(parse_c_unsigned("", 100), None);
+    }
+
+    #[test]
+    fn the_conf_extension_is_matched_case_insensitively() {
+        let contents = "[Interface]\nPrivateKey = dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=\n";
+        let import = super::parse("wg9.CONF", contents).expect("uppercase extension");
+        assert_eq!(import.settings.connection.id, "wg9");
+        assert_eq!(
+            import.settings.connection.interface_name.as_deref(),
+            Some("wg9")
+        );
     }
 
     #[test]

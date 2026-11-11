@@ -629,10 +629,11 @@ pub trait NetworkBackend: Send + Sync + 'static {
         uuid: Uuid,
     ) -> impl Future<Output = Result<RawSettings, AppError>> + Send + '_;
 
-    /// Import a `.ovpn` file through `nmcli` without activating it.
+    /// Import a `.ovpn` file through `nmcli` without activating or saving it.
     ///
-    /// Returns the UUID of the newly created profile, or the command's error
-    /// message when the import fails.
+    /// The profile is temporary in NetworkManager until the editor saves it.
+    /// Returns the UUID of the new profile, or the command's error message
+    /// when the import fails.
     fn import_openvpn<'a>(
         &'a self,
         path: &'a Path,

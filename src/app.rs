@@ -2,7 +2,7 @@
 //! commands for the NetworkManager worker.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -335,7 +335,12 @@ impl App {
         let mode = std::mem::replace(&mut self.mode, Mode::Browse(Browse::new()));
         self.mode = match mode {
             Mode::Browse(browse) => {
-                Mode::ProfileEditor(ProfileEditor::new(uuid, raw, parsed.settings, browse))
+                let editor = if imported {
+                    ProfileEditor::new_import(uuid, raw, parsed.settings, browse)
+                } else {
+                    ProfileEditor::new(uuid, raw, parsed.settings, browse)
+                };
+                Mode::ProfileEditor(editor)
             }
             other => other,
         };
@@ -386,7 +391,7 @@ impl App {
             }
         };
 
-        if !file_name.ends_with(".conf") {
+        if !has_extension(Path::new(&file_name), "conf") {
             self.toast(
                 "Import failed: unsupported file type (expected .conf)",
                 ToastLevel::Error,
@@ -1291,7 +1296,7 @@ impl App {
                     return Mode::ImportPath(path);
                 }
                 let file = expand_home(&typed);
-                if file.extension().and_then(|extension| extension.to_str()) == Some("ovpn") {
+                if has_extension(&file, "ovpn") {
                     commands.push(Command::ImportOpenVpn { path: file });
                 } else {
                     self.pending_import = Some(path.return_to().clone());
@@ -1330,6 +1335,28 @@ impl App {
             }
             _ => Mode::ImportPath(path),
         }
+    }
+
+    /// Close an existing-profile editor without saving.
+    ///
+    /// An imported profile is temporary in NetworkManager, so deleting it now
+    /// keeps a discarded import out of the saved profile list.
+    fn close_profile_editor(
+        &mut self,
+        editor: ProfileEditor<Existing>,
+        commands: &mut Vec<Command>,
+        now: Instant,
+    ) -> Mode {
+        if editor.is_imported() {
+            commands.push(Command::Forget {
+                target: Target::Profile {
+                    uuid: editor.uuid(),
+                    interface: editor.interface_name().map(str::to_owned),
+                },
+            });
+            self.toast("Import discarded", ToastLevel::Info, now);
+        }
+        editor.into_mode()
     }
 
     fn dispatch_profile_editor(
@@ -1371,8 +1398,10 @@ impl App {
             Action::Escape => {
                 if editor.is_dirty() {
                     if editor.close_armed() {
-                        self.toast("Profile edit discarded", ToastLevel::Info, now);
-                        return editor.into_mode();
+                        if !editor.is_imported() {
+                            self.toast("Profile edit discarded", ToastLevel::Info, now);
+                        }
+                        return self.close_profile_editor(editor, commands, now);
                     }
                     editor.arm_close();
                     self.toast(
@@ -1381,13 +1410,18 @@ impl App {
                         now,
                     );
                 } else {
-                    return editor.into_mode();
+                    return self.close_profile_editor(editor, commands, now);
                 }
             }
             Action::SaveProfile => match editor.prepare_save() {
                 Err(_) => {}
                 Ok(save) => {
-                    if &save.map == editor.original() && save.wallet.is_none() {
+                    // An imported profile is only temporary, so even an
+                    // unchanged map must be written to persist it.
+                    if &save.map == editor.original()
+                        && save.wallet.is_none()
+                        && !editor.is_imported()
+                    {
                         self.toast("No changes", ToastLevel::Info, now);
                         return editor.into_mode();
                     }
@@ -1955,6 +1989,13 @@ fn apply_form_action<S>(editor: &mut ProfileEditor<S>, action: &Action) -> bool 
         _ => return false,
     }
     true
+}
+
+/// Whether `path` has `extension`, ignoring ASCII case.
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(extension))
 }
 
 /// Expand a leading `~/` (or a lone `~`) to the user's home directory.
