@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use nmrs::raw::zvariant::{OwnedValue, Str, Value};
-use nmru::{
+use nmrui::{
     action::{Action, BackendEvent, Command, Operation, Secret, WalletChange},
     app::App,
     nm::{
@@ -181,11 +181,11 @@ fn ethernet_fixture_loads_into_the_editor_with_its_values() {
     let form = editor.form();
     assert_eq!(
         form.field(FieldKey::ConnectionId).unwrap().value(),
-        "nmru-fixture-eth"
+        "nmrui-fixture-eth"
     );
     assert_eq!(
         form.field(FieldKey::InterfaceName).unwrap().value(),
-        "nmrufx0"
+        "nmruifx0"
     );
     assert_eq!(form.field(FieldKey::Autoconnect).unwrap().value(), "off");
     assert_eq!(
@@ -649,7 +649,7 @@ fn selecting_an_unsaved_enterprise_network_opens_the_create_form() {
         "WPA & WPA2 Enterprise"
     );
     assert_eq!(
-        form.current().map(nmru::state::form::Field::key),
+        form.current().map(nmrui::state::form::Field::key),
         Some(FieldKey::SecurityIdentity)
     );
 }
@@ -911,11 +911,11 @@ fn form_values_build_the_edited_settings() {
     assert_eq!(
         after.ipv4.addresses,
         vec![
-            nmru::nm::profile::IpAddress {
+            nmrui::nm::profile::IpAddress {
                 address: std::net::Ipv4Addr::new(192, 168, 50, 10),
                 prefix: 24,
             },
-            nmru::nm::profile::IpAddress {
+            nmrui::nm::profile::IpAddress {
                 address: std::net::Ipv4Addr::new(10, 0, 0, 5),
                 prefix: 8,
             },
@@ -1024,7 +1024,7 @@ fn escape_in_a_text_field_reverts_the_buffer() {
     };
     assert_eq!(
         editor.form().field(FieldKey::ConnectionId).unwrap().value(),
-        "nmru-fixture-eth"
+        "nmrui-fixture-eth"
     );
     assert!(!editor.is_dirty());
 }
@@ -1060,7 +1060,7 @@ fn load_error_stays_in_browse_and_toasts() {
     app.handle_backend_event(
         BackendEvent::ProfileLoaded {
             uuid: WIRED,
-            result: Err(nmru::nm::AppError::Message("nope".into())),
+            result: Err(nmrui::nm::AppError::Message("nope".into())),
         },
         now(),
     );
@@ -1302,7 +1302,7 @@ fn wireguard_fixture_loads_into_the_editor() {
     let form = editor.form();
     assert_eq!(
         form.field(FieldKey::InterfaceName).unwrap().value(),
-        "nmrufxwg0"
+        "nmruifxwg0"
     );
     assert_eq!(form.field(FieldKey::Autoconnect).unwrap().value(), "off");
     assert_eq!(
@@ -1882,7 +1882,7 @@ fn the_delete_target_keeps_the_profiles_interface() {
                 Target::Profile {
                     interface: Some(interface),
                     ..
-                } if interface == "nmrufx1"
+                } if interface == "nmruifx1"
             ));
         }
         _ => panic!("expected Forget"),

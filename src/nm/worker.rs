@@ -20,7 +20,7 @@ use crate::nm::{AppError, NetworkBackend};
 const NUDGE_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Snapshots closer together than this are duplicates of one refresh.
 const REFRESH_COALESCE: Duration = Duration::from_millis(500);
-/// The largest wg-quick file nmru is willing to read, in bytes.
+/// The largest wg-quick file nmrui is willing to read, in bytes.
 const MAX_IMPORT_BYTES: u64 = 1024 * 1024;
 
 /// Whether a snapshot was produced too recently for another scheduled refresh.
@@ -351,7 +351,7 @@ async fn handle_command<B: NetworkBackend>(
             )
             .await;
             if ok {
-                // The profile is gone from NetworkManager, so any PSK nmru
+                // The profile is gone from NetworkManager, so any PSK nmrui
                 // stored (or read) for it is stale.
                 if let Some(uuid) = target.uuid()
                     && let Err(error) = store.delete(uuid).await

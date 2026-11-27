@@ -2,7 +2,7 @@
 
 use uuid::Uuid;
 
-use nmru::{
+use nmrui::{
     action::{Action, Command},
     app::App,
     config::Config,
@@ -51,7 +51,7 @@ pub fn snapshot() -> Snapshot {
             WifiNetwork {
                 ssid: "home-5G".into(),
                 interface: "wlan0".into(),
-                security: nmru::nm::SecurityKind::Wpa2,
+                security: nmrui::nm::SecurityKind::Wpa2,
                 signal: 92,
                 frequency_mhz: Some(5180),
                 active: true,
@@ -61,7 +61,7 @@ pub fn snapshot() -> Snapshot {
             WifiNetwork {
                 ssid: "office".into(),
                 interface: "wlan0".into(),
-                security: nmru::nm::SecurityKind::Wpa3,
+                security: nmrui::nm::SecurityKind::Wpa3,
                 signal: 70,
                 frequency_mhz: Some(2437),
                 active: false,
@@ -71,7 +71,7 @@ pub fn snapshot() -> Snapshot {
             WifiNetwork {
                 ssid: "neighbours".into(),
                 interface: "wlan0".into(),
-                security: nmru::nm::SecurityKind::Wpa2,
+                security: nmrui::nm::SecurityKind::Wpa2,
                 signal: 61,
                 frequency_mhz: Some(2437),
                 active: false,
@@ -81,7 +81,7 @@ pub fn snapshot() -> Snapshot {
             WifiNetwork {
                 ssid: "Corp".into(),
                 interface: "wlan0".into(),
-                security: nmru::nm::SecurityKind::Enterprise,
+                security: nmrui::nm::SecurityKind::Enterprise,
                 signal: 80,
                 frequency_mhz: Some(5180),
                 active: false,
@@ -91,7 +91,7 @@ pub fn snapshot() -> Snapshot {
             WifiNetwork {
                 ssid: "Cafe_Free".into(),
                 interface: "wlan0".into(),
-                security: nmru::nm::SecurityKind::Open,
+                security: nmrui::nm::SecurityKind::Open,
                 signal: 34,
                 frequency_mhz: Some(2437),
                 active: false,
@@ -101,7 +101,7 @@ pub fn snapshot() -> Snapshot {
             WifiNetwork {
                 ssid: "Campus-Guest-WiFi-Visitors-5GHz!".into(),
                 interface: "wlan0".into(),
-                security: nmru::nm::SecurityKind::Wpa2,
+                security: nmrui::nm::SecurityKind::Wpa2,
                 signal: 55,
                 frequency_mhz: Some(5180),
                 active: false,
@@ -271,7 +271,7 @@ pub fn select_wifi(app: &mut App, ssid: &str) {
 
 #[allow(dead_code)]
 pub fn select_saved(app: &mut App, id: &str) {
-    use nmru::action::Action;
+    use nmrui::action::Action;
     use std::time::Instant;
     app.dispatch(Action::SetTab(3), Instant::now());
     let index = app

@@ -1,7 +1,7 @@
 //! NetworkManager secret agent: registration and the request/reply glue.
 //!
-//! nmru registers one long-lived agent while it runs. Requests that belong to
-//! nmru's own connection attempt are forwarded to the UI, which prompts for the
+//! nmrui registers one long-lived agent while it runs. Requests that belong to
+//! nmrui's own connection attempt are forwarded to the UI, which prompts for the
 //! requested secret (a Wi-Fi password or one VPN secret); everything else is
 //! answered `NoSecrets` so NetworkManager can ask another agent.
 //!
@@ -35,7 +35,7 @@ use crate::nm::secrets::{SecretStore, StoreError};
 
 /// Identifier passed to NetworkManager. Must follow D-Bus bus-name rules and
 /// must not contain `:`.
-const IDENTIFIER: &str = "dev.nmru.secret_agent";
+const IDENTIFIER: &str = "dev.nmrui.secret_agent";
 
 /// How long a remembered password waits for NetworkManager's `SaveSecrets`
 /// before it is discarded.
@@ -77,7 +77,7 @@ fn vpn_kind(name: &str, hints: &[String]) -> SecretKind {
     }
 }
 
-/// Decide whether a request belongs to nmru's own attempt.
+/// Decide whether a request belongs to nmrui's own attempt.
 ///
 /// Only an interactive Wi-Fi PSK or VPN request whose connection UUID parses
 /// is forwarded. Everything else — 802.1X, mobile broadband, autoconnect,
@@ -383,7 +383,7 @@ impl Engine {
         self.drop_saves_for(&incoming.connection_path);
 
         // Every Wi-Fi PSK request without `REQUEST_NEW` consults the wallet,
-        // even a non-interactive autoconnect or one that is not nmru's own
+        // even a non-interactive autoconnect or one that is not nmrui's own
         // attempt. nm-applet answers those from the wallet too.
         let lookup = incoming.is_wifi_psk()
             && incoming.uuid().is_some()

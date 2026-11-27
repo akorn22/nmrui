@@ -8,7 +8,7 @@ mod settings;
 use std::time::Instant;
 
 use insta::assert_snapshot;
-use nmru::{
+use nmrui::{
     action::{Action, BackendEvent, Secret, SecretKind, SecretRequestId},
     app::App,
     nm::{NewProfileKind, RawSettings},
@@ -74,16 +74,16 @@ fn open_profile_editor(app: &mut App, uuid: Uuid, fixture: &str) -> RawSettings 
     raw
 }
 
-fn form_editor(app: &mut App) -> &mut nmru::state::form::ProfileEditor<Existing> {
+fn form_editor(app: &mut App) -> &mut nmrui::state::form::ProfileEditor<Existing> {
     match app.mode_mut() {
-        nmru::state::mode::Mode::ProfileEditor(editor) => editor,
+        nmrui::state::mode::Mode::ProfileEditor(editor) => editor,
         _ => panic!("expected profile editor"),
     }
 }
 
-fn new_form_editor(app: &mut App) -> &mut nmru::state::form::ProfileEditor<New> {
+fn new_form_editor(app: &mut App) -> &mut nmrui::state::form::ProfileEditor<New> {
     match app.mode_mut() {
-        nmru::state::mode::Mode::NewProfileEditor(editor) => editor,
+        nmrui::state::mode::Mode::NewProfileEditor(editor) => editor,
         _ => panic!("expected new profile editor"),
     }
 }
@@ -196,10 +196,10 @@ fn rename_modal() {
     let mut data = common::data();
     for profile in &mut data.saved {
         if profile.uuid == common::VPN {
-            profile.kind = nmru::nm::SavedKind::Other { kind: "VPN".into() };
+            profile.kind = nmrui::nm::SavedKind::Other { kind: "VPN".into() };
         }
     }
-    let mut app = App::with_data(data, &nmru::config::Config::default());
+    let mut app = App::with_data(data, &nmrui::config::Config::default());
     select_saved(&mut app, "wg-home");
     dispatch(&mut app, Action::EditConnection);
     let rendered = render(&app, WIDTH, HEIGHT, false);

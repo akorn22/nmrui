@@ -1,12 +1,12 @@
 //! Secret Service storage for Wi-Fi PSKs.
 //!
-//! nmru reads the two item formats that desktop tools write to
+//! nmrui reads the two item formats that desktop tools write to
 //! `org.freedesktop.secrets`:
 //!
 //! * **nm-applet / GNOME** — one item per secret key, with the string
 //!   attributes `connection-uuid`, `setting-name` and `setting-key` (schema
 //!   `org.freedesktop.NetworkManager.Connection`); the secret value is the
-//!   plain string. nmru also *writes* this format.
+//!   plain string. nmrui also *writes* this format.
 //! * **plasma-nm** (QtKeychain) — one item per setting, with the attributes
 //!   `xdg:schema=org.qt.keychain`, `server=Network Management` and
 //!   `user={uuid};{setting-name}`; the secret value is a compact JSON object of
@@ -110,7 +110,7 @@ pub fn is_nm_applet_psk(attributes: &HashMap<String, String>, uuid: &str) -> boo
 pub enum PlasmaItem {
     /// A `type=plaintext` item whose secret is JSON.
     Plaintext,
-    /// The legacy `type=map` binary format, which nmru cannot read.
+    /// The legacy `type=map` binary format, which nmrui cannot read.
     Map,
 }
 
@@ -187,7 +187,7 @@ fn nm_applet_search(uuid: &str) -> HashMap<String, String> {
     ])
 }
 
-/// Label and attributes of the item nmru writes for `uuid`'s Wi-Fi PSK, the
+/// Label and attributes of the item nmrui writes for `uuid`'s Wi-Fi PSK, the
 /// same as nm-applet's `secret_password_storev` call produces.
 fn nm_applet_item(uuid: &str, connection_id: &str) -> (String, HashMap<String, String>) {
     let label = format!("Network secret for {connection_id}/{SETTING_WIRELESS_SECURITY}/{KEY_PSK}");
@@ -342,7 +342,7 @@ impl SecretStore for SecretServiceStore {
 
 /// A store used when the Secret Service could not be opened at startup.
 ///
-/// It never finds or writes anything, so nmru keeps running without a wallet.
+/// It never finds or writes anything, so nmrui keeps running without a wallet.
 #[derive(Debug, Default)]
 pub struct NoneStore;
 
@@ -556,7 +556,7 @@ mod tests {
                 ("setting-key", "psk"),
             ])
         );
-        // What nmru writes must also be what its own lookup accepts.
+        // What nmrui writes must also be what its own lookup accepts.
         assert!(is_nm_applet_psk(
             &attributes,
             "06af421b-116a-481d-b3da-386a780f4947"

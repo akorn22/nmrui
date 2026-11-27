@@ -5,7 +5,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use nmru::nm::{
+use nmrui::nm::{
     profile::{IpAddress, IpMethod, IpNet, PskStorage},
     wgquick::{self, ImportError, WgImport},
 };

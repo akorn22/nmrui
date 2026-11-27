@@ -12,7 +12,7 @@ use std::{
 
 use futures::stream;
 use nmrs::raw::zvariant::{OwnedValue, Str};
-use nmru::{
+use nmrui::{
     action::{
         AgentReply, BackendEvent, Command, Operation, Secret, SecretAnswer, SecretRequestId,
         WalletChange,
@@ -180,7 +180,10 @@ impl NetworkBackend for FakeBackend {
     }
 
     async fn add_profile(&self, settings: RawSettings) -> Result<Uuid, AppError> {
-        let uuid = nmru::nm::profile::parse(&settings).settings.connection.uuid;
+        let uuid = nmrui::nm::profile::parse(&settings)
+            .settings
+            .connection
+            .uuid;
         self.adds.lock().expect("adds lock").push(settings);
         if self.add_fails.load(Ordering::SeqCst) {
             Err(AppError::Message("add refused".into()))
@@ -281,7 +284,7 @@ async fn activation_failure_round_trips_attempt_and_target() {
         .command(Command::Activate {
             attempt: AttemptId::new(7),
             target: target.clone(),
-            secret: Some(nmru::action::Secret::new("wrong".into())),
+            secret: Some(nmrui::action::Secret::new("wrong".into())),
         })
         .await;
 
@@ -782,7 +785,7 @@ static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 fn temp_file(name: &str, contents: &[u8]) -> (PathBuf, PathBuf) {
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let directory = std::env::temp_dir().join(format!(
-        "nmru-worker-import-{}-{unique}",
+        "nmrui-worker-import-{}-{unique}",
         std::process::id()
     ));
     std::fs::create_dir_all(&directory).expect("temp dir");
@@ -841,7 +844,7 @@ async fn load_import_rejects_a_file_over_one_mib() {
 async fn load_import_reports_a_missing_file() {
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!(
-        "nmru-worker-import-missing-{}-{unique}.conf",
+        "nmrui-worker-import-missing-{}-{unique}.conf",
         std::process::id()
     ));
     let (backend, _started) = FakeBackend::new(Mode::Fail);

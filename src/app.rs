@@ -335,7 +335,7 @@ impl App {
         }
     }
 
-    /// NetworkManager asked for a secret. If it belongs to nmru's own in-flight
+    /// NetworkManager asked for a secret. If it belongs to nmrui's own in-flight
     /// attempt, open the agent prompt; otherwise refuse it so NM can ask
     /// another agent.
     fn apply_secret_requested(

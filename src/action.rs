@@ -252,7 +252,7 @@ pub enum Command {
     /// Save the password typed for `request` to the wallet. Sent when the
     /// connection attempt it was typed for has succeeded: NetworkManager never
     /// sends `SaveSecrets` for agent-owned secrets obtained during activation,
-    /// so nmru decides itself.
+    /// so nmrui decides itself.
     CommitSecret {
         request: SecretRequestId,
     },
@@ -398,7 +398,7 @@ pub enum BackendEvent {
     ImportResult {
         result: Result<Uuid, AppError>,
     },
-    /// NetworkManager is asking for a secret of one of nmru's own connection
+    /// NetworkManager is asking for a secret of one of nmrui's own connection
     /// attempts.
     SecretRequested {
         request: SecretRequestId,

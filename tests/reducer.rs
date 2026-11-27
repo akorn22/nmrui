@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nmru::{
+use nmrui::{
     action::{
         Action, BackendEvent, Command, ControlFlow, Operation, Secret, SecretAnswer, SecretKind,
         SecretRequestId,
@@ -29,7 +29,7 @@ use common::{
     HOME, OFFICE, VPN, app, app_with_agent_owned_office, app_with_ask_every_time_office,
     select_saved, select_wifi,
 };
-use nmru::state::nav::Tab;
+use nmrui::state::nav::Tab;
 
 fn now() -> Instant {
     Instant::now()
@@ -68,7 +68,7 @@ fn password_submit_moves_to_in_flight_and_sends_secret() {
                 Target::Wifi { ssid, .. } if ssid == "neighbours"
             ));
             assert_eq!(
-                secret.as_ref().map(nmru::action::Secret::expose),
+                secret.as_ref().map(nmrui::action::Secret::expose),
                 Some("secret")
             );
         }
@@ -234,7 +234,7 @@ fn saved_wifi_auth_failure_updates_only_the_psk() {
                 Target::WifiProfile { uuid, .. } if *uuid == OFFICE
             ));
             assert_eq!(
-                secret.as_ref().map(nmru::action::Secret::expose),
+                secret.as_ref().map(nmrui::action::Secret::expose),
                 Some("newpass")
             );
         }
@@ -460,12 +460,12 @@ fn tab_switch_clears_filter_and_clamps() {
     assert!(app.active_filter().is_some());
     app.dispatch(Action::SetTab(3), now());
     assert!(app.active_filter().is_none());
-    assert_eq!(app.nav().tab(), nmru::state::nav::Tab::Saved);
+    assert_eq!(app.nav().tab(), nmrui::state::nav::Tab::Saved);
 }
 
 #[test]
 fn devices_pane_selection_does_not_move_the_list() {
-    use nmru::state::nav::{Pane, Tab};
+    use nmrui::state::nav::{Pane, Tab};
 
     let mut app = app();
     app.dispatch(Action::Move(1), now());
@@ -483,7 +483,7 @@ fn devices_pane_selection_does_not_move_the_list() {
 
 #[test]
 fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
-    use nmru::nm::SecurityKind;
+    use nmrui::nm::SecurityKind;
 
     let mut app = app();
     let dispatch = app.dispatch(Action::AddConnection, now());
@@ -520,7 +520,7 @@ fn hidden_wifi_uses_the_chosen_security_and_hidden_flag() {
                 } if ssid == "secret-net" && interface == "wlan0"
             ));
             assert_eq!(
-                secret.as_ref().map(nmru::action::Secret::expose),
+                secret.as_ref().map(nmrui::action::Secret::expose),
                 Some("hunter2!")
             );
         }
@@ -548,7 +548,7 @@ fn hidden_open_network_connects_without_a_password() {
                 Target::Wifi {
                     ssid,
                     hidden: true,
-                    security: nmru::nm::SecurityKind::Open,
+                    security: nmrui::nm::SecurityKind::Open,
                     ..
                 } if ssid == "hidden-open"
             ));
@@ -564,10 +564,10 @@ fn rename_vpn_profile_prefills_and_emits_command() {
     let mut data = common::data();
     for profile in &mut data.saved {
         if profile.uuid == VPN {
-            profile.kind = nmru::nm::SavedKind::Other { kind: "VPN".into() };
+            profile.kind = nmrui::nm::SavedKind::Other { kind: "VPN".into() };
         }
     }
-    let mut app = App::with_data(data, &nmru::config::Config::default());
+    let mut app = App::with_data(data, &nmrui::config::Config::default());
     select_saved(&mut app, "wg-home");
     let dispatch = app.dispatch(Action::EditConnection, now());
     assert!(dispatch.commands.is_empty());

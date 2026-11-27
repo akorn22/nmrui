@@ -167,7 +167,7 @@ fn draw_password(frame: &mut Frame, ui: &Ui, area: Rect, target: &str, value: &s
     );
 }
 
-/// NetworkManager's own secret request, visually distinct from nmru's connect
+/// NetworkManager's own secret request, visually distinct from nmrui's connect
 /// prompt so the two are not confused.
 fn draw_agent_password(
     frame: &mut Frame,

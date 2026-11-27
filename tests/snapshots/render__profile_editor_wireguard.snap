@@ -3,10 +3,10 @@ source: tests/render.rs
 expression: "render(&app, 100, 40, false)"
 ---
   󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
-╭ ╭ Profile · nmru-fixture-wg ───────────────────────────────────────────────────────────────────╮─╮
+╭ ╭ Profile · nmrui-fixture-wg ──────────────────────────────────────────────────────────────────╮─╮
 │ │── General ───────────────────────────────────────────────────────────────────────────────────│󰄬│
-│ │   Name                  nmru-fixture-wg                                                      │ │
-│─│   Interface             nmrufxwg0                                                            │ │
+│ │   Name                  nmrui-fixture-wg                                                     │ │
+│─│   Interface             nmruifxwg0                                                           │ │
 │ │   Autoconnect           off                                                                  │ │
 │ │   Priority              0                                                                    │ │
 │ │── WireGuard ─────────────────────────────────────────────────────────────────────────────────│ │

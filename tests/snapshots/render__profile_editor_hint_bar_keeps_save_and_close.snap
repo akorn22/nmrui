@@ -3,10 +3,10 @@ source: tests/render.rs
 expression: "render(&app, 80, 24, false)"
 ---
   󰤨 Wi-Fi 6 │ 󰈀 Ethernet 1 │ 󰦝 VPN 1 │ 󰉉 Saved 4
-╭ ╭ Profile · nmru-fixture-eth ──────────────────────────────────────────────╮─╮
+╭ ╭ Profile · nmrui-fixture-eth ─────────────────────────────────────────────╮─╮
 │ │── General ───────────────────────────────────────────────────────────────│󰄬│
-│ │   Name                  nmru-fixture-eth                                 │ │
-│─│   Interface             nmrufx0                                          │ │
+│ │   Name                  nmrui-fixture-eth                                │ │
+│─│   Interface             nmruifx0                                         │ │
 │ │   Autoconnect           off                                              │ │
 │ │   Priority              5                                                │ │
 │ │── Ethernet ──────────────────────────────────────────────────────────────│ │

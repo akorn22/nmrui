@@ -163,10 +163,10 @@ impl Config {
 #[must_use]
 pub fn default_config_toml() -> String {
     let mut out = String::from(
-        "# nmru configuration.\n\
+        "# nmrui configuration.\n\
          #\n\
-         # Every key is optional. `nmru --print-default-config` prints this file;\n\
-         # copy it to ~/.config/nmru/config.toml and edit what you need.\n\
+         # Every key is optional. `nmrui --print-default-config` prints this file;\n\
+         # copy it to ~/.config/nmrui/config.toml and edit what you need.\n\
          \n\
          [ui]\n\
          icons = \"nerd\"        # nerd | ascii\n\
@@ -231,18 +231,18 @@ pub fn default_config_toml() -> String {
     out
 }
 
-/// `~/.config/nmru/config.toml`
+/// `~/.config/nmrui/config.toml`
 #[must_use]
 pub fn default_config_path() -> Option<PathBuf> {
-    BaseDirs::new().map(|dirs| dirs.config_dir().join("nmru").join("config.toml"))
+    BaseDirs::new().map(|dirs| dirs.config_dir().join("nmrui").join("config.toml"))
 }
 
-/// `~/.local/state/nmru/nmru.log`
+/// `~/.local/state/nmrui/nmrui.log`
 #[must_use]
 pub fn log_path() -> Option<PathBuf> {
     BaseDirs::new().and_then(|dirs| {
         dirs.state_dir()
-            .map(|dir| dir.join("nmru").join("nmru.log"))
+            .map(|dir| dir.join("nmrui").join("nmrui.log"))
     })
 }
 
@@ -312,7 +312,7 @@ muted = 244
 
     #[test]
     fn load_keeps_settings_beside_a_malformed_color() {
-        let path = std::env::temp_dir().join(format!("nmru-config-{}.toml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("nmrui-config-{}.toml", std::process::id()));
         std::fs::write(
             &path,
             "[behavior]\nscan_interval_secs = 42\n\n[theme.colors]\nblue = 300\n",

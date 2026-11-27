@@ -318,7 +318,7 @@ impl Interface {
             || key.eq_ignore_ascii_case("PreDown")
             || key.eq_ignore_ascii_case("PostDown")
         {
-            // Commands are not modelled; wg-quick runs them, nmru cannot.
+            // Commands are not modelled; wg-quick runs them, nmrui cannot.
         } else if key.eq_ignore_ascii_case("SaveConfig") {
             if value != "true" && value != "false" {
                 return Err(ImportError::invalid_value(key, line));

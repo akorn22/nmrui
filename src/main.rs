@@ -17,7 +17,7 @@ use crossterm::{
     execute,
 };
 use futures::StreamExt;
-use nmru::{
+use nmrui::{
     action::{Action, BackendEvent, Command, ControlFlow},
     app::App,
     cli::Cli,
@@ -53,7 +53,7 @@ async fn main() -> color_eyre::Result<()> {
     }
 
     if cli.print_default_config {
-        print!("{}", nmru::config::default_config_toml());
+        print!("{}", nmrui::config::default_config_toml());
         return Ok(());
     }
 
@@ -281,13 +281,13 @@ fn event_needs_redraw(event: &Event, key_handled: bool) -> bool {
     }
 }
 
-const LOG_FILE: &str = "nmru.log";
-const ROTATED_LOG_FILE: &str = "nmru.log.1";
+const LOG_FILE: &str = "nmrui.log";
+const ROTATED_LOG_FILE: &str = "nmrui.log.1";
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 /// The default log filter for a `-v` count.
 ///
-/// Verbosity only raises nmru's own target; other crates (zbus in particular,
+/// Verbosity only raises nmrui's own target; other crates (zbus in particular,
 /// which can log D-Bus message bodies) stay at `warn`. `RUST_LOG` overrides
 /// this when set.
 fn log_filter(verbose: u8) -> String {
@@ -296,7 +296,7 @@ fn log_filter(verbose: u8) -> String {
         1 => "debug",
         _ => "trace",
     };
-    format!("warn,nmru={level}")
+    format!("warn,nmrui={level}")
 }
 
 fn sink_logging() {
@@ -310,7 +310,7 @@ fn init_logging(verbose: u8) -> Option<WorkerGuard> {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_filter(verbose)));
 
-    let Some(path) = nmru::config::log_path() else {
+    let Some(path) = nmrui::config::log_path() else {
         sink_logging();
         return None;
     };
@@ -344,7 +344,7 @@ fn init_logging(verbose: u8) -> Option<WorkerGuard> {
 }
 
 /// Create the log directory (if needed) as 0700 and fix its mode if it already
-/// exists, for example from an older nmru that left it at 0755.
+/// exists, for example from an older nmrui that left it at 0755.
 fn prepare_log_dir(directory: &Path) -> io::Result<()> {
     DirBuilder::new()
         .recursive(true)
@@ -353,9 +353,9 @@ fn prepare_log_dir(directory: &Path) -> io::Result<()> {
     set_mode(directory, 0o700)
 }
 
-/// Rotate `nmru.log` to `nmru.log.1` when it grew past 1 MiB.
+/// Rotate `nmrui.log` to `nmrui.log.1` when it grew past 1 MiB.
 ///
-/// The rename replaces an existing `nmru.log.1`, so only one old log is kept.
+/// The rename replaces an existing `nmrui.log.1`, so only one old log is kept.
 fn rotate_log(directory: &Path) -> io::Result<()> {
     let path = directory.join(LOG_FILE);
     let size = match fs::metadata(&path) {
@@ -370,7 +370,7 @@ fn rotate_log(directory: &Path) -> io::Result<()> {
 }
 
 /// Open the log for appending, creating it as 0600 and fixing the mode of an
-/// existing file that an older nmru left at 0644.
+/// existing file that an older nmrui left at 0644.
 fn open_log_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .create(true)
@@ -431,7 +431,7 @@ mod tests {
     fn temp_dir() -> PathBuf {
         let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
         let directory =
-            std::env::temp_dir().join(format!("nmru-log-{}-{unique}", std::process::id()));
+            std::env::temp_dir().join(format!("nmrui-log-{}-{unique}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         directory
     }
@@ -441,11 +441,11 @@ mod tests {
     }
 
     #[test]
-    fn verbose_levels_only_raise_the_nmru_target() {
-        assert_eq!(log_filter(0), "warn,nmru=info");
-        assert_eq!(log_filter(1), "warn,nmru=debug");
-        assert_eq!(log_filter(2), "warn,nmru=trace");
-        assert_eq!(log_filter(9), "warn,nmru=trace");
+    fn verbose_levels_only_raise_the_nmrui_target() {
+        assert_eq!(log_filter(0), "warn,nmrui=info");
+        assert_eq!(log_filter(1), "warn,nmrui=debug");
+        assert_eq!(log_filter(2), "warn,nmrui=trace");
+        assert_eq!(log_filter(9), "warn,nmrui=trace");
     }
 
     #[test]

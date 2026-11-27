@@ -1,9 +1,9 @@
-# nmru
+# nmrui
 
 A LazyVim-flavored NetworkManager TUI for Linux, written in Rust with
 [ratatui](https://ratatui.rs) and [crossterm](https://github.com/crossterm-rs/crossterm).
 
-`nmru` talks to NetworkManager over the system D-Bus as your logged-in user.
+`nmrui` talks to NetworkManager over the system D-Bus as your logged-in user.
 It never asks for `sudo` and does not create root-owned connection profiles.
 
 ```
@@ -68,13 +68,13 @@ or build a release binary:
 
 ```sh
 cargo build --release
-./target/release/nmru --version
+./target/release/nmrui --version
 ```
 
 ## Usage
 
 ```sh
-nmru [--config PATH] [--ascii] [--theme NAME] [--list-themes] [--print-default-config] [-v...] [--version]
+nmrui [--config PATH] [--ascii] [--theme NAME] [--list-themes] [--print-default-config] [-v...] [--version]
 ```
 
 | Flag | Meaning |
@@ -89,7 +89,7 @@ nmru [--config PATH] [--ascii] [--theme NAME] [--list-themes] [--print-default-c
 
 ### Themes
 
-nmru ships these built-in themes (`--list-themes` prints the list):
+nmrui ships these built-in themes (`--list-themes` prints the list):
 
 | Name | Description |
 |---|---|
@@ -129,7 +129,7 @@ Names are case-insensitive. `--theme` overrides `ui.theme`.
 opens the same editor in saved-profile mode with the current name prefilled.
 In the add editor, `Tab` / `Shift-Tab` cycles between open, WPA2, WPA3, and
 WPA2/WPA3 mixed security. If a saved Wi-Fi profile with the typed SSID already
-exists, nmru reuses that exact profile, leaves its security unchanged, and only
+exists, nmrui reuses that exact profile, leaves its security unchanged, and only
 marks it hidden, so the security choice is not shown. Edit works on the Saved
 tab and on a saved profile selected in any list.
 
@@ -144,7 +144,7 @@ name, a private key (`Ctrl-g` generates one) and one IPv4 address; its name
 falls back to the interface name. Saving sends the profile to NetworkManager
 with `Settings.AddConnection`, and a wallet-owned Wi-Fi password is stored in
 the Secret Service like any other. If a saved Wi-Fi profile already uses the
-same SSID, nmru still creates the profile but warns that another profile uses
+same SSID, nmrui still creates the profile but warns that another profile uses
 it.
 
 Pressing `Enter` on an unsaved 802.1X network opens the new-profile editor with
@@ -153,7 +153,7 @@ the SSID prefilled, the mode set to 802.1X and the cursor on Identity. A saved
 entry (`H`) still offers only the personal modes.
 
 `i` in the chooser opens the import prompt: type the path of a wg-quick `.conf`
-file (a leading `~/` is expanded) and press `Enter`. nmru reads at most 1 MiB
+file (a leading `~/` is expanded) and press `Enter`. nmrui reads at most 1 MiB
 and parses the file the way `nmcli connection import type wireguard` does:
 the file stem becomes the profile and interface name, `[Interface]` keys fill
 the addresses, DNS, listen port, fwmark, MTU and table, and every `[Peer]`
@@ -167,7 +167,7 @@ uses the interface name, but still allows it.
 The same prompt accepts an OpenVPN `.ovpn` file. Those imports go through
 `nmcli connection import type openvpn file <path>` (so the NetworkManager-openvpn
 plugin and its `nmcli` tool must be installed), which creates the profile
-without activating it. nmru then loads the imported profile into the editor with
+without activating it. nmrui then loads the imported profile into the editor with
 a success toast, so you can review the plugin's settings before saving anything.
 Other file names still take the wg-quick path and are rejected unless they end in
 `.conf`.
@@ -179,26 +179,26 @@ delete.
 
 ### Wallet
 
-When NetworkManager asks for a Wi-Fi password, nmru first looks in the Secret
+When NetworkManager asks for a Wi-Fi password, nmrui first looks in the Secret
 Service (`org.freedesktop.secrets`) and answers without prompting on a hit —
-including for autoconnect and for requests that are not nmru's own attempt. It
+including for autoconnect and for requests that are not nmrui's own attempt. It
 reads the two formats desktop tools write:
 
 | Written by | Attributes | Secret |
 |---|---|---|
 | nm-applet / GNOME | `connection-uuid`, `setting-name=802-11-wireless-security`, `setting-key=psk` | the plain passphrase |
-| plasma-nm (QtKeychain) | `xdg:schema=org.qt.keychain`, `server=Network Management`, `user={uuid};802-11-wireless-security`, `type=plaintext` | a JSON object; nmru takes its `psk` |
+| plasma-nm (QtKeychain) | `xdg:schema=org.qt.keychain`, `server=Network Management`, `user={uuid};802-11-wireless-security`, `type=plaintext` | a JSON object; nmrui takes its `psk` |
 
 A legacy plasma-nm `type=map` item and malformed JSON are ignored. A locked or
 unavailable wallet counts as a miss: a lookup never triggers an unlock prompt
-(the desktop session unlocks the keyring), and nmru shows one warning toast.
+(the desktop session unlocks the keyring), and nmrui shows one warning toast.
 
 The NetworkManager password prompt has a `[x] remember in wallet` line, on by
 default and toggled with `Tab`. When it stays on, the typed password is saved
 in the nm-applet format once the connection succeeds. The line reads
 `[ ] remember (wallet unavailable)` and cannot be toggled when the wallet was
 locked or unreachable. Forgetting a saved profile deletes its stored passwords.
-If the wallet cannot be opened at startup, nmru runs without one and never
+If the wallet cannot be opened at startup, nmrui runs without one and never
 looks up or saves passwords.
 
 All of this only applies to profiles whose password is agent-owned
@@ -208,7 +208,7 @@ password itself and never asks an agent.
 
 ### VPN passwords
 
-When nmru starts a VPN itself and NetworkManager asks for its secrets, nmru
+When nmrui starts a VPN itself and NetworkManager asks for its secrets, nmrui
 prompts for them and returns the answer to the VPN plugin. That is what makes an
 imported OpenVPN profile with an agent-owned password (`password-flags=1`)
 connectable. The prompt shows one secret at a time: NetworkManager's hint names
@@ -217,17 +217,17 @@ shown as a message above the input.
 
 VPN secrets are never read from or written to the wallet, so the prompt has no
 `remember in wallet` line; the answer is used for this activation only. Only
-requests that belong to nmru's own activation are answered. A VPN that
+requests that belong to nmrui's own activation are answered. A VPN that
 autoconnects or is started by another app still gets `NoSecrets`, so
 NetworkManager can ask another agent. The same generic handling also covers
-non-OpenVPN plugins whose NetworkManager agent protocol works this way; nmru
+non-OpenVPN plugins whose NetworkManager agent protocol works this way; nmrui
 has only been exercised against OpenVPN.
 
 ### Editing Wi-Fi security
 
 The saved-profile editor's **Security** section is editable for personal Wi-Fi
 profiles and for WPA2-Enterprise profiles with PEAP or TTLS (it stays read-only
-when `key-mgmt` is WEP or another mode nmru does not model). The personal mode
+when `key-mgmt` is WEP or another mode nmrui does not model). The personal mode
 has three fields:
 
 | Field | Values |
@@ -265,7 +265,7 @@ A profile with no inner method shows *(not set)* and keeps the section
 unwritten until a method is picked; a new profile starts at PEAP/MSCHAPv2.
 Choosing a method writes its one key and removes the other, because
 NetworkManager rejects `phase2-auth` and `phase2-autheap` together. An unknown
-inner value, `otp`, `tls`, both keys at once, or an `eap` value nmru does not
+inner value, `otp`, `tls`, both keys at once, or an `eap` value nmrui does not
 model (for example TLS/FAST/LEAP, a list, or a missing value) keeps the whole
 `802-1x` section read-only and is never rewritten.
 
@@ -277,7 +277,7 @@ model (for example TLS/FAST/LEAP, a list, or a missing value) keeps the whole
 
 A CA stored as a `data:` blob is shown read-only and its bytes are preserved.
 `ca-path`, `system-ca-certs` together with `ca-cert`, and any `phase2-ca-*`
-key are a combination nmru does not model; they are shown read-only and kept
+key are a combination nmrui does not model; they are shown read-only and kept
 byte for byte.
 
 Choosing **None** hides the Domain suffix row and shows a warning that says
@@ -296,13 +296,13 @@ The editor offers only System password storage in this version. A loaded
 profile whose `password-flags` is 1 or 2 keeps those flags untouched, shows the
 storage row read-only, and says *agent-owned: editing needs the next version*
 (wallet support arrives with the secret-agent work). On an update NetworkManager
-replaces all secrets of a setting, so nmru reads the current `802.1X` secrets
+replaces all secrets of a setting, so nmrui reads the current `802.1X` secrets
 with `GetSecrets` and carries a stored secret into the map only when its
 `<key>-flags` is 0; agent-owned (1), not-saved (2) and not-required (4) secrets
 are never written back. The merge covers all nine 802.1X secrets and redacts
 them in debug output.
 
-Keys nmru does not edit, such as `phase1-auth-flags`, `openssl-ciphers`,
+Keys nmrui does not edit, such as `phase1-auth-flags`, `openssl-ciphers`,
 `phase1-peapver`, `phase1-peaplabel`, `auth-timeout` and `password-raw`, are
 never written or removed by an edit. An edit that changes only the identity
 leaves them byte-for-byte equal.
@@ -310,7 +310,7 @@ leaves them byte-for-byte equal.
 NetworkManager does not delete a previously stored system password when a
 profile switches to Wallet or Ask every time (`psk-flags` 1 or 2). Switching
 back to System brings that old password back. This is known NetworkManager
-behaviour; nmru does not try to purge it.
+behaviour; nmrui does not try to purge it.
 
 ### Editing WireGuard profiles
 
@@ -329,7 +329,7 @@ key field generates a fresh x25519 key and fills in the derived public key;
 while a new private key is present the read-only Public key row shows it. A new
 peer is appended with `a`; `X` removes the peer under the cursor after a "press
 again to remove" confirmation. Saving rewrites `wireguard.peers` as a whole,
-copying every key nmru does not model from the peer with the same public key, so
+copying every key nmrui does not model from the peer with the same public key, so
 nothing unknown is lost. NetworkManager matches peers by public key, so changing
 a peer's public key makes it a new peer and its preshared key has to be entered
 again.
@@ -346,7 +346,7 @@ It edits the plugin's `vpn.data` map: gateway (`remote`), TCP, device, type,
 username, password, password storage, CA, certificate, key, TLS auth key,
 TLS auth direction, cipher, HMAC auth and remote-cert TLS. Username, password
 and password storage are hidden for TLS profiles; certificate and key are hidden
-for password-only profiles. Every `vpn.data` key nmru does not model, such as
+for password-only profiles. Every `vpn.data` key nmrui does not model, such as
 `challenge-response-flags` or the static-key fields, is preserved when the
 profile is saved. Empty text fields remove their key.
 
@@ -354,7 +354,7 @@ profile is saved. Empty text fields remove their key.
 and means "unchanged". A new password with **System** storage is written to
 `vpn.secrets.password` together with `password-flags=0`; **Wallet** and **Ask
 every time** only change `password-flags`. Since NetworkManager replaces all VPN
-secrets when an update carries any, nmru reads `GetSecrets("vpn")` and merges
+secrets when an update carries any, nmrui reads `GetSecrets("vpn")` and merges
 back the secrets it does not write. Other VPN plugins keep the simple rename
 editor.
 
@@ -407,7 +407,7 @@ The UI is designed to remain usable at 80×24. Below 60×18 it shows a
 
 ## Configuration
 
-Configuration lives at `~/.config/nmru/config.toml`. All keys are optional.
+Configuration lives at `~/.config/nmrui/config.toml`. All keys are optional.
 
 ```toml
 [ui]
@@ -428,7 +428,7 @@ connect = ["Enter", "l"]
 rescan = []
 ```
 
-Run `nmru --print-default-config` for the complete, commented default file.
+Run `nmrui --print-default-config` for the complete, commented default file.
 
 `[theme.colors]` overrides individual palette slots on top of the selected
 theme. The keys are `bg`, `surface`, `selection`, `fg`, `muted`, `blue`,
@@ -441,35 +441,35 @@ it is. `NO_COLOR` still forces monochrome.
 Config and theme problems are written to the log and shown as startup warning
 toasts.
 
-Logs are written to `~/.local/state/nmru/nmru.log`. Passwords are never logged.
+Logs are written to `~/.local/state/nmrui/nmrui.log`. Passwords are never logged.
 
 ## Security notes
 
 Secrets — WireGuard private keys and peer preshared keys, Wi-Fi PSKs, 802.1X
 passwords and client-key passwords, and VPN secrets — are never written to the
 log. Profile maps are redacted before any `Debug` output, and `-v`/`-vv` only
-raise nmru's own log target; other crates, including the D-Bus layer, stay at
+raise nmrui's own log target; other crates, including the D-Bus layer, stay at
 `warn`.
 
-The log at `~/.local/state/nmru/nmru.log` is created with mode `0600` inside a
+The log at `~/.local/state/nmrui/nmrui.log` is created with mode `0600` inside a
 `0700` directory, and existing files and directories are tightened too. At
-startup an `nmru.log` larger than 1 MiB is rotated to `nmru.log.1`, replacing
+startup an `nmrui.log` larger than 1 MiB is rotated to `nmrui.log.1`, replacing
 the previous one.
 
-PSKs held by the wallet are not limited to nmru's own requests: the secret agent
+PSKs held by the wallet are not limited to nmrui's own requests: the secret agent
 answers every PSK request for a profile it knows, including requests from other
 programs on the same session bus. Anyone who can talk to the user's D-Bus
 session can therefore read wallet-held PSKs.
 
 ## Permissions
 
-Normal local desktop sessions already allow the actions `nmru` uses through the
+Normal local desktop sessions already allow the actions `nmrui` uses through the
 distribution's polkit defaults. Remote or non-local sessions may need a narrow
 polkit rule. See the project plan for an example rule limited to
 `network-control`, `enable-disable-wifi`, `wifi.scan`, and
 `settings.modify.system`.
 
-Never run `nmru` with `sudo`: that bypasses the local polkit context and can
+Never run `nmrui` with `sudo`: that bypasses the local polkit context and can
 create root-owned profiles under `/etc/NetworkManager`.
 
 ## Development

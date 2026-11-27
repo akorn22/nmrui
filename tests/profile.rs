@@ -13,8 +13,8 @@ use std::{
 };
 
 use nmrs::raw::zvariant::{OwnedValue, Str, Value};
-use nmru::action::Secret;
-use nmru::nm::{
+use nmrui::action::Secret;
+use nmrui::nm::{
     AppError, BackendEvents, NetworkBackend, NewProfileKind, RawSettings, Snapshot, Target,
     nmrs_backend::parse_nmcli_import_uuid,
     profile::{
@@ -218,10 +218,10 @@ fn owned_str(value: &str) -> OwnedValue {
 fn parses_ethernet_static_profile() {
     let (_, model) = ethernet_fixture();
 
-    assert_eq!(model.connection.id, "nmru-fixture-eth");
+    assert_eq!(model.connection.id, "nmrui-fixture-eth");
     assert_eq!(model.connection.autoconnect, Some(false));
     assert_eq!(model.connection.autoconnect_priority, Some(5));
-    assert_eq!(model.connection.interface_name.as_deref(), Some("nmrufx0"));
+    assert_eq!(model.connection.interface_name.as_deref(), Some("nmruifx0"));
 
     let ethernet = model.ethernet.as_ref().expect("ethernet section");
     assert_eq!(ethernet.mtu, Some(1400));
@@ -299,10 +299,10 @@ fn parses_wifi_hidden_sae_profile() {
 fn parses_wireguard_profile() {
     let (_, model) = wireguard_fixture();
 
-    assert_eq!(model.connection.id, "nmru-fixture-wg");
+    assert_eq!(model.connection.id, "nmrui-fixture-wg");
     assert_eq!(
         model.connection.interface_name.as_deref(),
-        Some("nmrufxwg0")
+        Some("nmruifxwg0")
     );
     assert_eq!(model.connection.autoconnect, Some(false));
 
@@ -1199,7 +1199,7 @@ fn eap_map(entries: Vec<(&str, OwnedValue)>) -> RawSettings {
         .map(|(key, value)| (key.to_owned(), value))
         .collect::<HashMap<_, _>>();
     let mut connection = HashMap::new();
-    connection.insert("id".to_owned(), owned_str("nmru-fixture-eap"));
+    connection.insert("id".to_owned(), owned_str("nmrui-fixture-eap"));
     connection.insert("type".to_owned(), owned_str("802-11-wireless"));
     connection.insert(
         "uuid".to_owned(),
@@ -1895,7 +1895,7 @@ fn an_unparsable_peer_is_kept_verbatim_when_another_peer_changes() {
     let rows = peer_rows(&out);
     assert_eq!(rows.len(), 2);
     assert_eq!(text(&rows[0]["endpoint"]), "198.51.100.7:51820");
-    // The peer nmru could not parse is appended without a single change.
+    // The peer nmrui could not parse is appended without a single change.
     assert_eq!(rows[1], garbage);
 }
 

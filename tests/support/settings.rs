@@ -10,7 +10,7 @@
 use std::{collections::HashMap, str::FromStr};
 
 use nmrs::raw::zvariant::{Array, OwnedValue, Signature, StructureBuilder, Value};
-use nmru::nm::RawSettings;
+use nmrui::nm::RawSettings;
 use serde_json::Value as Json;
 
 /// Load `tests/fixtures/settings/<name>` as a raw settings map.

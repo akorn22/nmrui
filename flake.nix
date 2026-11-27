@@ -1,5 +1,5 @@
 {
-  description = "nmru: a LazyVim-flavored NetworkManager TUI";
+  description = "nmrui: a LazyVim-flavored NetworkManager TUI";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -15,7 +15,7 @@
     {
       packages = forAllSystems (pkgs: {
         default = pkgs.rustPlatform.buildRustPackage {
-          pname = "nmru";
+          pname = "nmrui";
           version = "0.1.0";
 
           # Only what cargo needs, so `target/`, `graft/` and notes do not
@@ -40,13 +40,13 @@
           meta = {
             description = "A LazyVim-flavored NetworkManager TUI";
             license = pkgs.lib.licenses.mit;
-            mainProgram = "nmru";
+            mainProgram = "nmrui";
             platforms = pkgs.lib.platforms.linux;
           };
         };
       });
 
-      # nmru is pure Rust (no -sys crates, D-Bus through zbus), so the shell
+      # nmrui is pure Rust (no -sys crates, D-Bus through zbus), so the shell
       # needs only the toolchain. `rust-version` in Cargo.toml is 1.90.
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {

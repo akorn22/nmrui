@@ -1,4 +1,4 @@
-//! `nmru` — a LazyVim-flavored NetworkManager TUI.
+//! `nmrui` — a LazyVim-flavored NetworkManager TUI.
 
 pub mod action;
 pub mod app;

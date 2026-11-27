@@ -414,7 +414,7 @@ pub struct WirelessSecurity {
 
 /// The `802-1x` section of an enterprise Wi-Fi profile.
 ///
-/// A section whose `eap` value or inner method nmru does not model is kept
+/// A section whose `eap` value or inner method nmrui does not model is kept
 /// whole as [`EapSection::ReadOnly`] and is never rewritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EapSection {
@@ -771,7 +771,7 @@ pub enum CaMode {
     File(String),
     /// Any other `ca-cert` value, for example a `data:` blob; read-only.
     Stored,
-    /// A CA combination nmru does not model (`ca-path`, `system-ca-certs`
+    /// A CA combination nmrui does not model (`ca-path`, `system-ca-certs`
     /// together with `ca-cert`, or `phase2-ca-*`); kept byte for byte.
     Other,
 }
@@ -1005,7 +1005,7 @@ pub struct WireguardSettings {
     /// `peers` (`aa{sv}`).
     pub peers: Vec<WireguardPeer>,
     /// Peer dicts whose `public-key` could not be parsed. They stay verbatim
-    /// and are appended to `peers` again on every rewrite, so a peer nmru
+    /// and are appended to `peers` again on every rewrite, so a peer nmrui
     /// cannot edit is never dropped.
     pub unparsed_peers: Vec<HashMap<String, OwnedValue>>,
 }
@@ -3081,7 +3081,7 @@ fn diff_wireguard(
 
 /// Rebuild the whole `peers` array: for each peer, start from the original
 /// dict with the same `public-key` so unknown keys survive, then overwrite the
-/// keys nmru models and apply the peer's preshared-key change.
+/// keys nmrui models and apply the peer's preshared-key change.
 fn rebuild_peers(
     original: &RawSettings,
     after: &WireguardSettings,
@@ -3162,7 +3162,7 @@ fn rebuild_peers(
         })
         .collect();
 
-    // Peers nmru could not parse are not editable, but they must survive a
+    // Peers nmrui could not parse are not editable, but they must survive a
     // rewrite of the whole array. Append their original dicts unchanged.
     rows.extend(after.unparsed_peers.iter().map(|row| {
         row.iter()
@@ -3173,7 +3173,7 @@ fn rebuild_peers(
     owned(rows)
 }
 
-/// Rewrite the OpenVPN `vpn.data` map, preserving keys nmru does not model.
+/// Rewrite the OpenVPN `vpn.data` map, preserving keys nmrui does not model.
 fn diff_vpn(
     map: &mut RawSettings,
     original: &RawSettings,
@@ -3185,7 +3185,7 @@ fn diff_vpn(
         return;
     };
 
-    // Never replace a `vpn.data` map nmru cannot decode: writing an empty map
+    // Never replace a `vpn.data` map nmrui cannot decode: writing an empty map
     // over it would lose every plugin setting, including the fields this
     // editor does not model.
     let Some(mut data) = original

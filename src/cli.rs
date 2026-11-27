@@ -6,13 +6,13 @@ use clap::{ArgAction, Parser};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "nmru",
+    name = "nmrui",
     version,
     about = "A LazyVim-flavored NetworkManager TUI",
     long_about = None
 )]
 pub struct Cli {
-    /// Config file (default: ~/.config/nmru/config.toml)
+    /// Config file (default: ~/.config/nmrui/config.toml)
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
